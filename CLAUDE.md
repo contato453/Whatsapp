@@ -4696,7 +4696,10 @@ o MOTIVO, que fica 6 s na tela.
 (nós desligamos antes de atender — o provider marca `endedByUs` antes de pedir o fim) e
 `failed`. Sem motivo e nunca atendida continua sendo `no_answer`, o "perdida" de sempre;
 motivo que não reconhecemos vira `failed` na tela e o texto cru vai SÓ para o log
-(`astracalls_call_unknown_reason`), que é como se ensina a próxima palavra. **Guardado em
+(`astracalls_call_unknown_reason`), que é como se ensina a próxima palavra. Foi assim que o
+`user_ended` (o OUTRO lado encerrou) entrou, em 01/12/2026: sem atender, é `rejected` na saída e
+`no_answer` na entrada — antes ele aparecia como "Falha na ligação", e a equipe lia como defeito
+do sistema o cliente recusando. Por isso a função recebe a `direction` da chamada. **Guardado em
 `Message.metadata.callEndReason`, sem migration**, e a lista de Ligações mostra o motivo no
 lugar de "Perdida"; o filtro continua com os três valores antigos. Ligação antiga fica sem
 motivo — não se inventa.
@@ -4722,3 +4725,17 @@ AstraCalls, modo de rede, portas UDP publicadas e firewall. Existe porque o sint
 igual para todos os elos: sinalização quebrada deixa o painel preso em "Chamando…", UDP
 fechado conecta e ninguém se ouve, sessão fechada nem disca. Sem falha no servidor, o resto
 está no navegador: as linhas `[call]` do console (F12) dizem em que passo parou.
+
+**O "tocando" pode chegar ANTES da resposta do discar, e o fim chega SEM `peer`.** Achado no
+log de produção em 01/12/2026: em 4 de 11 discagens o `call-status ringing` veio pelo SSE
+antes de a resposta HTTP do `startCall` voltar, e era descartado (o id ainda não estava em
+`outboundCallIds`). Ele é o ÚNICO evento que traz o `peer`; o `call-ended` chega com
+`endedAt,id,owner,reason,sessionId,type` e nada mais. Sem o `peer` guardado, o fim caía em
+`astracalls_call_without_peer` e sumia: quem discou ficava em "Chamando…" depois de o cliente
+recusar, e a ligação nem entrava no registro de Ligações. Agora o `call-status` de id
+desconhecido fica em `pendingCallStatus` (teto de 200) até o `startCall` confirmar o id, e o
+`emitCall` usa o `peer` guardado quando o evento não traz um. Os testes de
+`astracalls-call-progress.test.ts` mandavam `peer` em TODO evento, e por isso nunca pegaram:
+teste de provider usa o formato real do tráfego, não o mais conveniente. O script de checagem
+mostra também a linha do tempo de cada ligação com hora, que separa o navegador desistindo
+sozinho (desligou 1 a 3 s depois de discar: o áudio não montou) de gente que cansou de esperar.

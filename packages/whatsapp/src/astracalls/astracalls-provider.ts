@@ -111,6 +111,16 @@ export class AstraCallsProvider implements WhatsAppProvider {
    */
   private readonly endedByUs = new Set<string>();
   /**
+   * `call-status` de uma chamada que ainda não reconhecemos como nossa: o
+   * "tocando" pode chegar pelo SSE ANTES de a resposta HTTP do `startCall`
+   * voltar (em produção, 4 de 11 discagens de um dia). Descartá-lo perdia
+   * também o `peer`, que só vem nesse evento — e o `call-ended`, que chega
+   * sem ele, caía em `astracalls_call_without_peer` e sumia: o painel de quem
+   * discou ficava em "Chamando…" depois de o cliente recusar, e a ligação nem
+   * entrava no registro. Guardado aqui até o `startCall` confirmar o id.
+   */
+  private readonly pendingCallStatus = new Map<string, AstraSseEvent>();
+  /**
    * Sincronização de grupos em andamento (e pedido de reforço) por instância.
    * O Baileys manda os grupos sozinho; o AstraCalls não, e sem isto nenhum
    * grupo criado depois da troca de provider ganhava participantes no
@@ -386,6 +396,13 @@ export class AstraCallsProvider implements WhatsAppProvider {
     if (!call.callId) throw new CallStartError("failed");
     this.outboundCallIds.add(call.callId);
     this.logger.info({ instanceId, event: "call_progress", callId: call.callId, step: "dialed" });
+    const early = this.pendingCallStatus.get(call.callId);
+    if (early) {
+      this.pendingCallStatus.delete(call.callId);
+      if ((asString(early.status) ?? "").toLowerCase() === "ringing") {
+        this.emitCall(early, "ringing", { remoteRinging: true });
+      }
+    }
     return { callId: call.callId };
   }
 
@@ -866,6 +883,8 @@ export class AstraCallsProvider implements WhatsAppProvider {
           const callId = asString(event.id) ?? "";
           if (callStatus === "ringing" && this.outboundCallIds.has(callId)) {
             this.emitCall(event, "ringing", { remoteRinging: true });
+          } else if (callId && !this.outboundCallIds.has(callId) && !this.activeCalls.has(callId)) {
+            this.rememberPendingCallStatus(callId, event);
           }
           return;
         }
@@ -878,6 +897,9 @@ export class AstraCallsProvider implements WhatsAppProvider {
             reason: rawReason,
             accepted,
             endedByUs: this.endedByUs.has(callId),
+            direction:
+              this.activeCalls.get(callId)?.direction ??
+              (this.outboundCallIds.has(callId) ? "outbound" : undefined),
           });
           if (!recognized) {
             // Motivo que não conhecemos vira "Falha na ligação" na tela, e o
@@ -891,6 +913,7 @@ export class AstraCallsProvider implements WhatsAppProvider {
           this.emitCall(event, status, { endReason: reason });
           this.outboundCallIds.delete(callId);
           this.endedByUs.delete(callId);
+          this.pendingCallStatus.delete(callId);
           return;
         }
         case "incoming-claimed":
@@ -902,6 +925,21 @@ export class AstraCallsProvider implements WhatsAppProvider {
       }
     } catch (err) {
       this.logger.warn({ event: "astracalls_sse_handle_failed", type, error: String(err) });
+    }
+  }
+
+  /**
+   * Teto de memória: `call-status` de chamada que nunca virou nossa (discagem
+   * que falhou do nosso lado, evento de outro cliente do AstraCalls) não pode
+   * se acumular para sempre. 200 cobre com folga as discagens em andamento.
+   */
+  private rememberPendingCallStatus(callId: string, event: AstraSseEvent): void {
+    this.pendingCallStatus.delete(callId);
+    this.pendingCallStatus.set(callId, event);
+    while (this.pendingCallStatus.size > 200) {
+      const oldest = this.pendingCallStatus.keys().next().value;
+      if (oldest === undefined) break;
+      this.pendingCallStatus.delete(oldest);
     }
   }
 
@@ -995,6 +1033,14 @@ export class AstraCallsProvider implements WhatsAppProvider {
     // ticket em vez de um novo (ou de id vazio).
     const cached = callId ? this.activeCalls.get(callId) : undefined;
     if (!externalChatId && cached) externalChatId = cached.externalChatId;
+    // Fim que chegou antes de o startCall confirmar o id: o peer só existe no
+    // `call-status` guardado.
+    const pending = callId && !externalChatId ? this.pendingCallStatus.get(callId) : undefined;
+    if (!externalChatId && pending) {
+      const pendingPeer = asString(pending.peer) ?? asString(pending.from) ?? asString(pending.jid) ?? "";
+      if (pendingPeer) externalChatId = normalizeJid(pendingPeer);
+      if (!fromPhone) fromPhone = phoneFromJid(externalChatId);
+    }
     if (!fromPhone && cached) fromPhone = cached.fromPhone;
     if (!isVideo && cached) isVideo = cached.isVideo;
     const fromExternalId = externalChatId || cached?.fromExternalId || null;

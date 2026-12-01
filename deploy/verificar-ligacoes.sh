@@ -141,9 +141,25 @@ status_evts=$(( $(conta '"step":"call-status"') + $(conta '"step":"call-ended"')
 if [ "$discadas" -gt 0 ] && [ "$status_evts" -eq 0 ]; then
   falta "houve discagem mas NENHUM call-status/call-ended voltou: o SSE não está entregando eventos de chamada"
 fi
-aviso "últimas linhas de ligação:"
-printf '%s\n' "$LOGS" | grep -E '"event":"(call_progress|call_incoming_emitted|astracalls_call_[a-z_]+)"' | tail -12 \
-  | sed -E 's/.*"time":([0-9]+).*"event":"([^"]+)"(.*)/        \2 \3/' | cut -c1-200
+aviso "atendidas (call-status connected): $(conta '"status":"connected"')"
+
+# Linha do tempo, com HORA, das últimas ligações. É ela que separa os casos que
+# o resto não separa: "dialed" seguido de "hangup_requested" em 1 a 3 segundos
+# é o navegador desistindo sozinho (o áudio não montou e ele desliga para o
+# cliente não ficar tocando à toa); dezenas de segundos de "ringing" antes do
+# hangup é gente que cansou de esperar; "connected" é que o cliente atendeu.
+aviso "linha do tempo das últimas ligações (hora de Brasília · id · passo · status · motivo):"
+printf '%s\n' "$LOGS" | grep -E '"event":"(call_progress|astracalls_call_[a-z_]+)"' | tail -25 \
+  | while IFS= read -r linha; do
+      ms="$(printf '%s' "$linha" | grep -o '"time":[0-9]*' | head -1 | cut -d: -f2)"
+      hora="$(TZ=America/Sao_Paulo date -d "@$(( ${ms:-0} / 1000 ))" +%d/%m\ %H:%M:%S 2>/dev/null)"
+      id="$(printf '%s' "$linha" | grep -o '"callId":"[^"]*"' | cut -d'"' -f4 | cut -c1-6)"
+      passo="$(printf '%s' "$linha" | grep -o '"step":"[^"]*"' | cut -d'"' -f4)"
+      [ -z "$passo" ] && passo="$(printf '%s' "$linha" | grep -o '"event":"[^"]*"' | cut -d'"' -f4)"
+      st="$(printf '%s' "$linha" | grep -o '"status":"[^"]*"' | cut -d'"' -f4)"
+      mot="$(printf '%s' "$linha" | grep -o '"reason":"[^"]*"' | cut -d'"' -f4)"
+      printf '        %s  %-6s  %-34s %-10s %s\n' "$hora" "$id" "$passo" "$st" "$mot"
+    done
 
 # ---------------------------------------------------------------
 titulo "5. Caminho do ÁUDIO (WebRTC em UDP até o AstraCalls)"

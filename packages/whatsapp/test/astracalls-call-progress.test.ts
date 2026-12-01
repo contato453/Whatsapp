@@ -114,6 +114,18 @@ describe("AstraCalls — progresso da ligação de saída", () => {
     expect((err as CallStartError).reason).toBe("failed");
   });
 
+  it("'user_ended' do outro lado: recusada na saída, não atendida na entrada (nunca 'falha')", async () => {
+    const out = await setup();
+    await out.provider.startCall("inst-1", "5511999990000");
+    out.sse({ type: "call-ended", id: "C1", reason: "user_ended" });
+    expect(out.events.at(-1)).toMatchObject({ status: "rejected", endReason: "rejected" });
+
+    const inc = await setup();
+    inc.sse({ type: "incoming", id: "R1" });
+    inc.sse({ type: "call-ended", id: "R1", reason: "user_ended" });
+    expect(inc.events.at(-1)).toMatchObject({ status: "missed", direction: "inbound", endReason: "no_answer" });
+  });
+
   it("chamada RECEBIDA não muda: incoming continua 'tocando' de entrada, sem motivo", async () => {
     const { events, sse } = await setup();
     sse({ type: "incoming", id: "R1" });
@@ -121,5 +133,41 @@ describe("AstraCalls — progresso da ligação de saída", () => {
     expect(events[0]).toMatchObject({ status: "ringing", direction: "inbound" });
     expect(events[0]?.remoteRinging).toBeUndefined();
     expect(events.at(-1)).toMatchObject({ status: "missed", direction: "inbound", endReason: "no_answer" });
+  });
+  // Formato REAL do tráfego (log de produção, 01/12/2026): o `call-status`
+  // traz `peer`, o `call-ended` NÃO traz (chaves: endedAt,id,owner,reason,
+  // sessionId,type). E o "tocando" pode chegar pelo SSE ANTES de a resposta
+  // HTTP do startCall voltar — em 4 de 11 discagens do dia aconteceu.
+  it("tocando que chega ANTES da resposta do discar não se perde, e o fim sem peer ainda é entregue", async () => {
+    let release: (v: { callId: string }) => void = () => undefined;
+    let called: () => void = () => undefined;
+    const reachedClient = new Promise<void>((resolve) => (called = resolve));
+    const { provider, events, sse } = await setup(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+          called();
+        }),
+    );
+    const dialing = provider.startCall("inst-1", "5511999990000");
+    await reachedClient;
+    sse({ type: "call-status", id: "C1", status: "ringing" });
+    release({ callId: "C1" });
+    await dialing;
+    expect(events[0]).toMatchObject({ status: "ringing", direction: "outbound", remoteRinging: true });
+
+    // Fim vindo do CLIENTE (recusou), sem peer no evento, como no tráfego real.
+    (provider as unknown as Internals).handleSseEvent({
+      type: "call-ended",
+      sessionId: "sid-1",
+      id: "C1",
+      reason: "rejected",
+    });
+    expect(events.at(-1)).toMatchObject({
+      status: "rejected",
+      endReason: "rejected",
+      direction: "outbound",
+      externalChatId: "5511999990000@s.whatsapp.net",
+    });
   });
 });
