@@ -66,11 +66,20 @@ export function callEndReasonFromProvider(input: {
   reason: string | null | undefined;
   accepted: boolean;
   endedByUs: boolean;
+  /** Sem direção, o "outro lado encerrou" é lido como chamada de saída. */
+  direction?: "inbound" | "outbound";
 }): { reason: CallEndReason; recognized: boolean } {
   const raw = (input.reason ?? "").trim().toLowerCase();
   if (input.endedByUs && !input.accepted) return { reason: "canceled", recognized: true };
   if (input.accepted) return { reason: "completed", recognized: true };
   if (!raw) return { reason: "no_answer", recognized: true };
+  // `user_ended`: a pessoa do OUTRO lado encerrou (nós já saímos acima pelo
+  // `endedByUs`). Sem atender, na saída é o cliente recusando; na entrada é
+  // quem ligou desistindo antes de alguém atender. Caía em "Falha na ligação",
+  // e a equipe lia como defeito do sistema o que era decisão do cliente.
+  if (/user[_\s-]?ended|remote[_\s-]?(ended|hang)|peer[_\s-]?ended/.test(raw)) {
+    return { reason: input.direction === "inbound" ? "no_answer" : "rejected", recognized: true };
+  }
   if (/reject|declin|recus/.test(raw)) return { reason: "rejected", recognized: true };
   if (/busy|ocupad|in[_\s-]?call|another/.test(raw)) return { reason: "busy", recognized: true };
   if (/not[_\s-]?(found|registered|on[_\s-]?whatsapp|exist)|invalid|unknown[_\s-]?(number|user|jid)|no[_\s-]?account/.test(raw)) {

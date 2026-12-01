@@ -4696,7 +4696,10 @@ o MOTIVO, que fica 6 s na tela.
 (nós desligamos antes de atender — o provider marca `endedByUs` antes de pedir o fim) e
 `failed`. Sem motivo e nunca atendida continua sendo `no_answer`, o "perdida" de sempre;
 motivo que não reconhecemos vira `failed` na tela e o texto cru vai SÓ para o log
-(`astracalls_call_unknown_reason`), que é como se ensina a próxima palavra. **Guardado em
+(`astracalls_call_unknown_reason`), que é como se ensina a próxima palavra. Foi assim que o
+`user_ended` (o OUTRO lado encerrou) entrou, em 01/12/2026: sem atender, é `rejected` na saída e
+`no_answer` na entrada — antes ele aparecia como "Falha na ligação", e a equipe lia como defeito
+do sistema o cliente recusando. Por isso a função recebe a `direction` da chamada. **Guardado em
 `Message.metadata.callEndReason`, sem migration**, e a lista de Ligações mostra o motivo no
 lugar de "Perdida"; o filtro continua com os três valores antigos. Ligação antiga fica sem
 motivo — não se inventa.

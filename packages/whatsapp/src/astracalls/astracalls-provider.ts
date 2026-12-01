@@ -897,6 +897,9 @@ export class AstraCallsProvider implements WhatsAppProvider {
             reason: rawReason,
             accepted,
             endedByUs: this.endedByUs.has(callId),
+            direction:
+              this.activeCalls.get(callId)?.direction ??
+              (this.outboundCallIds.has(callId) ? "outbound" : undefined),
           });
           if (!recognized) {
             // Motivo que não conhecemos vira "Falha na ligação" na tela, e o

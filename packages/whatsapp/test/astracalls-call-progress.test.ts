@@ -114,6 +114,18 @@ describe("AstraCalls — progresso da ligação de saída", () => {
     expect((err as CallStartError).reason).toBe("failed");
   });
 
+  it("'user_ended' do outro lado: recusada na saída, não atendida na entrada (nunca 'falha')", async () => {
+    const out = await setup();
+    await out.provider.startCall("inst-1", "5511999990000");
+    out.sse({ type: "call-ended", id: "C1", reason: "user_ended" });
+    expect(out.events.at(-1)).toMatchObject({ status: "rejected", endReason: "rejected" });
+
+    const inc = await setup();
+    inc.sse({ type: "incoming", id: "R1" });
+    inc.sse({ type: "call-ended", id: "R1", reason: "user_ended" });
+    expect(inc.events.at(-1)).toMatchObject({ status: "missed", direction: "inbound", endReason: "no_answer" });
+  });
+
   it("chamada RECEBIDA não muda: incoming continua 'tocando' de entrada, sem motivo", async () => {
     const { events, sse } = await setup();
     sse({ type: "incoming", id: "R1" });

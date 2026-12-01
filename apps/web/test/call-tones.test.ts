@@ -39,6 +39,19 @@ describe("motivo de encerramento", () => {
     expect(r("algo_estranho")).toBe("failed");
   });
 
+  // "user_ended" é o que o AstraCalls manda quando a pessoa do OUTRO lado
+  // encerra (visto no log de produção em 01/12/2026). Antes caía em "Falha na
+  // ligação", e a equipe lia como defeito do sistema o que era o cliente
+  // recusando.
+  it("o outro lado encerrou sem atender: recusa na saída, não atendida na entrada", () => {
+    const d = (direction: "inbound" | "outbound") =>
+      callEndReasonFromProvider({ reason: "user_ended", accepted: false, endedByUs: false, direction });
+    expect(d("outbound")).toEqual({ reason: "rejected", recognized: true });
+    expect(d("inbound")).toEqual({ reason: "no_answer", recognized: true });
+    expect(r("user_ended", true)).toBe("completed");
+    expect(r("user_ended", false, true)).toBe("canceled");
+  });
+
   it("atendida vence o motivo; nós desligando antes vence tudo", () => {
     expect(r("timeout", true)).toBe("completed");
     expect(r("busy", false, true)).toBe("canceled");
