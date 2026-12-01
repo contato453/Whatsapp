@@ -4711,3 +4711,14 @@ discar e atender" se responde com `docker logs ... | grep call_progress`.
 de saída de abrir o aviso de chamada recebida para a equipe); uma chamada por ABA — duas abas
 da mesma pessoa não se conhecem, e quem decide se o número aguenta duas é o WhatsApp.
 Nada disso encosta em `lib/access.ts` nem cria auditoria nova.
+
+**Checagem geral no servidor: `deploy/verificar-ligacoes.sh`** (somente leitura, sem chave
+nem telefone na saída). Confere os cinco elos na ordem em que um derruba os seguintes: a API
+com `WHATSAPP_PROVIDER=astracalls` e as quatro `ASTRACALLS_*` DENTRO do container; o
+AstraCalls respondendo à chave e o estado de cada sessão (`open`); o SSE `/api/events` (abre?
+caiu depois da última conexão? houve discagem sem nenhum `call-status`/`call-ended` de volta?);
+os `call_progress` e falhas de discagem das últimas 24h; e o caminho do ÁUDIO — container do
+AstraCalls, modo de rede, portas UDP publicadas e firewall. Existe porque o sintoma na tela é
+igual para todos os elos: sinalização quebrada deixa o painel preso em "Chamando…", UDP
+fechado conecta e ninguém se ouve, sessão fechada nem disca. Sem falha no servidor, o resto
+está no navegador: as linhas `[call]` do console (F12) dizem em que passo parou.
