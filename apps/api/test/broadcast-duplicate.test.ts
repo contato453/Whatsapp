@@ -63,6 +63,11 @@ function semear(db: MemoryPrisma, org: string) {
     crmPipelineId: null,
     crmStageId: null,
     tagId: null,
+    mediaType: "image",
+    mediaUrl: "broadcast-org-1/cronograma.png",
+    mediaMimeType: "image/png",
+    mediaFilename: "cronograma.png",
+    mediaSeconds: null,
     createdById: adminId,
   }).id as string;
   db.seed("broadcastDelivery", { campaignId, status: "skipped", phone: "5511999998888" });
@@ -113,6 +118,12 @@ describe("duplicar campanha", () => {
       respectBusinessHours: false,
       crmMode: "never",
       scheduledFor: null,
+      // O anexo vai junto, apontando para o MESMO arquivo: o storage nunca
+      // apaga, então compartilhar a chave não deixa ninguém órfão.
+      mediaType: "image",
+      mediaUrl: "broadcast-org-1/cronograma.png",
+      mediaMimeType: "image/png",
+      mediaFilename: "cronograma.png",
     });
     expect(gravada?.pausedReason ?? null).toBeNull();
     expect(gravada?.consecutiveFailures ?? 0).toBe(0);

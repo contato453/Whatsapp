@@ -5,6 +5,7 @@ import {
   isOptOutMessage,
   normalizeBrazilPhone,
   type BroadcastCampaignCountsDto,
+  type BroadcastCampaignMediaDto,
   type BroadcastCampaignDto,
   type BroadcastCampaignStatus,
   type BroadcastContactDto,
@@ -235,6 +236,11 @@ export interface CampaignRow {
   whatsappInstanceId: string;
   message: string;
   messageVariants: unknown;
+  mediaType?: string | null;
+  mediaUrl?: string | null;
+  mediaMimeType?: string | null;
+  mediaFilename?: string | null;
+  mediaSeconds?: number | null;
   scheduledFor: Date | null;
   minIntervalSeconds: number;
   maxIntervalSeconds: number;
@@ -256,6 +262,22 @@ export interface CampaignRow {
   tag?: { name: string } | null;
 }
 
+/**
+ * O anexo como a tela o vê. A chave do storage (`mediaUrl`) NÃO sai: o
+ * arquivo é servido por `GET /broadcast/campaigns/:id/media`, autenticado,
+ * como toda mídia do sistema.
+ */
+function serializeCampaignMedia(row: CampaignRow): BroadcastCampaignMediaDto | null {
+  const type = row.mediaType;
+  if (!row.mediaUrl || (type !== "image" && type !== "audio")) return null;
+  return {
+    type,
+    mimeType: row.mediaMimeType ?? null,
+    filename: row.mediaFilename ?? null,
+    seconds: type === "audio" ? (row.mediaSeconds ?? null) : null,
+  };
+}
+
 export function serializeCampaign(
   row: CampaignRow,
   counts: BroadcastCampaignCountsDto,
@@ -271,6 +293,7 @@ export function serializeCampaign(
     instanceName: row.instance?.name ?? null,
     message: row.message,
     messageVariants: readMessageVariants(row.messageVariants),
+    media: serializeCampaignMedia(row),
     scheduledFor: row.scheduledFor?.toISOString() ?? null,
     minIntervalSeconds: row.minIntervalSeconds,
     maxIntervalSeconds: row.maxIntervalSeconds,
@@ -475,7 +498,9 @@ export async function handleBroadcastInbound(
       organizationId: input.organizationId,
       conversationId: input.conversationId,
       repliedAt: null,
-      status: "sent",
+      // A entrega que falhou PELA METADE (o texto foi, a voz não) também
+      // conta: o cliente recebeu o texto e pode estar respondendo a ele.
+      OR: [{ status: "sent" }, { status: "failed", sentAt: { not: null } }],
     },
     orderBy: { sentAt: "desc" },
     select: {

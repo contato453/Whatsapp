@@ -20,6 +20,13 @@ import { createCrmOpportunity } from "../lib/crm-opportunity.js";
 import { readContactFields, readMessageVariants } from "../lib/broadcast.js";
 import { buildPreview } from "./message-ingest.js";
 import type { MessageIngestService } from "./message-ingest.js";
+import type { MediaStorage } from "../lib/media-storage.js";
+import {
+  BroadcastPartialSendError,
+  campaignMedia,
+  campaignTextOptions,
+  sendBroadcastContent,
+} from "../lib/broadcast-send.js";
 
 /**
  * O MOTOR DO DISPARO — uma mensagem por vez, no ritmo configurado.
@@ -52,6 +59,11 @@ interface CampaignRecord {
   whatsappInstanceId: string;
   message: string;
   messageVariants: unknown;
+  mediaType: string | null;
+  mediaUrl: string | null;
+  mediaMimeType: string | null;
+  mediaFilename: string | null;
+  mediaSeconds: number | null;
   minIntervalSeconds: number;
   maxIntervalSeconds: number;
   dailyLimit: number | null;
@@ -74,6 +86,7 @@ export class BroadcastWorker {
     private readonly prisma: PrismaClient,
     private readonly provider: WhatsAppProvider,
     private readonly ingest: MessageIngestService,
+    private readonly storage: MediaStorage,
     private readonly io: Server,
     private readonly logger: Logger,
   ) {}
@@ -321,8 +334,12 @@ export class BroadcastWorker {
 
     // 6. O texto. Sorteia entre a principal e as variações — mil mensagens
     //    idênticas é o padrão mais fácil de reconhecer que existe.
-    const variantes = [campaign.message, ...readMessageVariants(campaign.messageVariants)];
-    const escolhida = variantes[Math.floor(Math.random() * variantes.length)] ?? campaign.message;
+    //    Só os textos com conteúdo entram no sorteio (ver `campaignTextOptions`).
+    const variantes = campaignTextOptions(
+      campaign.message,
+      readMessageVariants(campaign.messageVariants),
+    );
+    const escolhida = variantes[Math.floor(Math.random() * variantes.length)] ?? "";
     const contato = delivery.contactId
       ? await this.prisma.broadcastContact.findUnique({
           where: { id: delivery.contactId },
@@ -341,9 +358,10 @@ export class BroadcastWorker {
     );
 
     // 7. Envio, pelo MESMO caminho do envio manual e da API de integração:
-    //    `ensureConversation` + `provider.sendText` + `Message.create`. Um
-    //    caminho paralelo de inserção de mensagem sairia de sincronia com a
-    //    Inbox no primeiro detalhe esquecido.
+    //    `ensureConversation` + provider + `Message.create`. Um caminho
+    //    paralelo de inserção de mensagem sairia de sincronia com a Inbox no
+    //    primeiro detalhe esquecido. Texto e anexo saem por
+    //    `sendBroadcastContent`, o mesmo do "mandar teste" da tela.
     const conversation = await this.ingest.ensureConversation(
       {
         instanceId: instancia.id,
@@ -356,33 +374,31 @@ export class BroadcastWorker {
     );
 
     try {
-      const resultado = await this.provider.sendText(instancia.id, normalizado.jid, texto);
-
-      const message = await this.prisma.message.create({
-        data: {
+      const resultado = await sendBroadcastContent(
+        { prisma: this.prisma, provider: this.provider, storage: this.storage },
+        {
           organizationId: campaign.organizationId,
           conversationId: conversation.id,
-          externalMessageId: resultado.externalMessageId,
-          direction: "outbound",
-          type: "text",
-          content: texto,
+          instanceId: instancia.id,
+          jid: normalizado.jid,
+          text: texto,
+          media: campaignMedia(campaign),
           senderName: `Disparo (${campaign.name})`,
-          timestamp: resultado.timestamp,
-          status: "sent",
           // Sem `sentByUserId`: não foi pessoa digitando. `origem` marca a
           // fonte, do mesmo jeito que a API de integração e a IA marcam.
+          sentByUserId: null,
           metadata: { origem: "broadcast", broadcastCampaignId: campaign.id },
         },
-      });
+      );
 
       await this.prisma.broadcastDelivery.update({
         where: { id: delivery.id },
         data: {
           status: "sent",
           sentAt: resultado.timestamp,
-          content: texto,
+          content: resultado.content,
           conversationId: conversation.id,
-          messageId: message.id,
+          messageId: resultado.messageIds[0] ?? null,
           attempts: delivery.attempts + 1,
           failureReason: null,
         },
@@ -392,11 +408,13 @@ export class BroadcastWorker {
         where: { id: conversation.id },
         data: {
           lastMessageAt: resultado.timestamp,
-          lastMessagePreview: buildPreview({ type: "text", content: texto }),
+          lastMessagePreview: resultado.preview,
         },
       });
 
-      await this.publicar(campaign.organizationId, conversation.id, message.id);
+      for (const messageId of resultado.messageIds) {
+        await this.publicar(campaign.organizationId, conversation.id, messageId);
+      }
       await this.aplicarEtiqueta(campaign, conversation.id);
       await this.criarOportunidade(campaign, conversation.id, delivery, "on_send");
 
@@ -413,15 +431,43 @@ export class BroadcastWorker {
       });
     } catch (err) {
       const tentativas = delivery.attempts + 1;
-      const desistiu = tentativas >= MAX_DELIVERY_ATTEMPTS;
+      // Envio PELA METADE (o texto foi, a voz não) não volta para a fila:
+      // retentar repetiria o texto no celular do cliente. Vira falha
+      // definitiva, com a parte que saiu ligada à entrega e já publicada na
+      // Inbox — a equipe vê o texto lá e decide se manda o áudio na mão.
+      const parcial = err instanceof BroadcastPartialSendError;
+      const desistiu = parcial || tentativas >= MAX_DELIVERY_ATTEMPTS;
       await this.prisma.broadcastDelivery.update({
         where: { id: delivery.id },
         data: {
           attempts: tentativas,
           status: desistiu ? "failed" : "pending",
           failureReason: err instanceof Error ? err.message : "Falha desconhecida no envio",
+          ...(parcial
+            ? {
+                // `sentAt` marca que algo chegou ao cliente: é por ele que a
+                // resposta do contato acha esta entrega (ver
+                // `handleBroadcastInbound`).
+                sentAt: new Date(),
+                conversationId: conversation.id,
+                messageId: err.sentMessageIds[0] ?? null,
+                content: texto,
+              }
+            : {}),
         },
       });
+      if (parcial) {
+        await this.prisma.conversation.update({
+          where: { id: conversation.id },
+          data: {
+            lastMessageAt: new Date(),
+            lastMessagePreview: buildPreview({ type: "text", content: texto }),
+          },
+        });
+        for (const messageId of err.sentMessageIds) {
+          await this.publicar(campaign.organizationId, conversation.id, messageId);
+        }
+      }
 
       const seguidas = campaign.consecutiveFailures + 1;
       this.logger.warn({

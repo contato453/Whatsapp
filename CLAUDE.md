@@ -650,6 +650,8 @@ GET|PATCH|DELETE /broadcast/campaigns/:id   (editar só em rascunho — 409 `cam
 POST   /broadcast/campaigns/:id/start|pause|resume|cancel      (broadcast.send)
 POST   /broadcast/campaigns/:id/duplicate   (cópia em RASCUNHO — o "editar" de campanha já disparada)
 POST   /broadcast/campaigns/:id/test-send   GET /broadcast/campaigns/:id/deliveries
+POST|DELETE /broadcast/campaigns/:id/media   (broadcast.campaign.manage; só em rascunho/agendada)
+GET    /broadcast/campaigns/:id/media        (broadcast.view; o arquivo do anexo, autenticado)
 GET    /broadcast/options
        (disparos em massa, ver a seção 24)
 
@@ -2546,7 +2548,7 @@ dentro do painel de contexto da conversa.
 
 Disparos em massa, dentro de Automações (seção 24): audiência cadastrada à mão ou importada
 de planilha, campanha com hora marcada, intervalo sorteado, teto diário, só no expediente,
-variações do texto, teste para um número, descadastro por "SAIR", pausa sozinha quando o
+variações do texto, imagem ou mensagem de voz anexada, teste para um número, descadastro por "SAIR", pausa sozinha quando o
 número cai ou falha em série, progresso ao vivo, histórico contato a contato e oportunidade no
 CRM para quem responder.
 
@@ -4460,6 +4462,48 @@ O envio **reaproveita o caminho manual**, como a API de integração da seção 
 `conversationAudience()`. Nada de caminho paralelo de inserção de mensagem, e a conversa
 aparece na Inbox como qualquer outra.
 
+### Anexo: imagem ou mensagem de voz
+
+A campanha leva UM anexo opcional, igual para todas as variações do texto
+(colunas `mediaType`/`mediaUrl`/`mediaMimeType`/`mediaFilename`/`mediaSeconds` em
+`BroadcastCampaign`, migration `20261202120000_broadcast_media`). Com anexo, o texto
+fica opcional; sem texto e sem anexo, o `start` e o teste recusam com 422
+`nothing_to_say`.
+
+- **Imagem** (JPEG, PNG ou WebP — `BROADCAST_IMAGE_MIME_TYPES`): UMA mensagem, com o
+  texto resolvido como legenda. Texto vazio sai sem legenda, nunca com legenda vazia.
+- **Mensagem de voz**, gravada no microfone da tela da campanha (o mesmo
+  `AudioRecorder` do composer): o texto sai PRIMEIRO, em mensagem própria, e a voz
+  logo depois — o WhatsApp não aceita legenda em áudio. Teto de
+  `MAX_VOICE_NOTE_SECONDS` (5 min).
+
+**A conversão acontece UMA VEZ, no upload** (`POST /broadcast/campaigns/:id/media`,
+pela mesma `prepareOutboundAudio` do composer), e o arquivo pronto fica no storage em
+`broadcast-<organizationId>`. Converter a cada envio pagaria um ffmpeg por contato e,
+pior, a voz que não converte só apareceria no meio do disparo, como falha seguida
+pausando a campanha; no upload ela falha na tela de quem está montando. O formulário
+sobe o anexo DEPOIS de salvar o texto (na criação a campanha ainda não existe); se o
+upload falhar, a campanha fica salva e a tela continua aberta com o erro.
+
+**O envio é fonte única** (`lib/broadcast-send.ts`, `sendBroadcastContent`): o motor e
+o "mandar teste" usam a mesma função, senão o teste deixaria de provar o que a
+campanha manda. Cada parte vira uma `Message` na Inbox, com `mediaUrl` apontando para
+a chave da campanha. **Envio pela metade não é retentado**: texto enviado e voz
+falhando levantam `BroadcastPartialSendError`, e a entrega vira `failed` na hora (com
+a parte que saiu ligada a ela) — retentar repetiria o texto no celular do cliente,
+que é exatamente a repetição que vira denúncia. Conta como falha seguida. Vale também
+para a mensagem que o WhatsApp aceitou e o banco não gravou. A entrega parcial ganha
+`sentAt`, e a resposta do cliente a ela conta como resposta (`handleBroadcastInbound`).
+**O sorteio usa só os textos com conteúdo** (`campaignTextOptions`): com anexo, a
+principal pode ficar em branco, e sortear o vazio mandaria a imagem sem a legenda das
+variações para parte da lista. O upload reconfere o status NA ESCRITA, porque a
+conversão leva segundos e alguém pode apertar Iniciar no meio.
+
+Trocar ou remover o anexo segue a trava do PATCH (`campaign_locked` depois de
+iniciada). Remover e excluir a campanha **não apagam o arquivo**: duplicar copia a
+chave, e as mensagens já enviadas também apontam para ela. A tela avisa que o mesmo
+arquivo para muitos números é padrão que o WhatsApp reconhece.
+
 ### Variáveis da mensagem
 
 Catálogo em `BROADCAST_VARIABLES`: `{{nome}}`, `{{primeiro_nome}}`, `{{empresa}}`,
@@ -4551,7 +4595,8 @@ por `MessageNew` na audiência de sempre.
 
 ### O que ficou de fora desta entrega
 
-Disparo com mídia (só texto sai pelo motor); agendamento recorrente (a campanha tem uma
+Vídeo e documento como anexo (só imagem e mensagem de voz), voz enviada de arquivo do
+computador (só gravação no microfone) e anexo diferente por variação; agendamento recorrente (a campanha tem uma
 hora, não uma periodicidade); segmentação por filtro dentro da audiência (o recorte é a
 audiência inteira — criar outra lista é barato); relatório consolidado de disparos no
 Dashboard (os números por campanha já existem na tela dela); e o "aquecimento" automático
