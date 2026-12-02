@@ -176,7 +176,49 @@ export const BROADCAST_LIMITS = {
   MESSAGE_MAX_LENGTH: 4096,
   /** Variações de texto além da principal (anti-padrão de mensagem idêntica). */
   MAX_MESSAGE_VARIANTS: 4,
+  /**
+   * Duração máxima da mensagem de voz da campanha, em segundos. Recado de
+   * disparo é curto por natureza; cinco minutos de voz indo para centenas de
+   * números é transferência e disco multiplicados pela lista inteira.
+   */
+  MAX_VOICE_NOTE_SECONDS: 300,
 } as const;
+
+// ============================================================
+// Anexo da campanha
+// ============================================================
+
+/**
+ * O anexo opcional da campanha: uma IMAGEM (o texto vai como legenda, numa
+ * mensagem só) ou uma MENSAGEM DE VOZ gravada no microfone (o texto sai
+ * antes, em mensagem própria — o WhatsApp não aceita legenda em áudio).
+ * Vídeo e documento ficaram de fora por decisão: o pedido foi imagem e voz.
+ */
+export const BROADCAST_MEDIA_TYPES = ["image", "audio"] as const;
+export type BroadcastMediaType = (typeof BROADCAST_MEDIA_TYPES)[number];
+
+export const BROADCAST_MEDIA_TYPE_LABELS: Record<BroadcastMediaType, string> = {
+  image: "Imagem",
+  audio: "Mensagem de voz",
+};
+
+/**
+ * Formatos de imagem aceitos. Os três que o WhatsApp mostra como foto em
+ * qualquer aparelho; GIF vira vídeo lá dentro e HEIC (a foto do iPhone) nem
+ * todo Android abre — recusar no upload é melhor do que descobrir pela
+ * reclamação do cliente.
+ */
+export const BROADCAST_IMAGE_MIME_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
+
+/** Decide o tipo do anexo pelo mime; nulo = formato recusado. */
+export function broadcastMediaTypeFromMime(
+  mimeType: string | null | undefined,
+): BroadcastMediaType | null {
+  const base = (mimeType ?? "").split(";")[0]!.trim().toLowerCase();
+  if ((BROADCAST_IMAGE_MIME_TYPES as readonly string[]).includes(base)) return "image";
+  if (base.startsWith("audio/")) return "audio";
+  return null;
+}
 
 /**
  * Palavras que, recebidas de um contato disparado, o descadastram na hora.
@@ -479,6 +521,14 @@ export interface BroadcastCampaignCountsDto {
   replied: number;
 }
 
+export interface BroadcastCampaignMediaDto {
+  type: BroadcastMediaType;
+  mimeType: string | null;
+  filename: string | null;
+  /** Duração da mensagem de voz; nulo em imagem. */
+  seconds: number | null;
+}
+
 export interface BroadcastCampaignDto {
   id: string;
   name: string;
@@ -490,6 +540,8 @@ export interface BroadcastCampaignDto {
   instanceName: string | null;
   message: string;
   messageVariants: string[];
+  /** Anexo da campanha; nulo = só texto. A chave do storage nunca sai da API. */
+  media: BroadcastCampaignMediaDto | null;
   scheduledFor: string | null;
   minIntervalSeconds: number;
   maxIntervalSeconds: number;

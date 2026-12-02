@@ -2981,6 +2981,25 @@ model BroadcastCampaign {
   /// distingue "conversa que nasceu de campanha" das demais.
   tagId         String?
 
+  /// ANEXO OPCIONAL: uma imagem (o texto vai de legenda) ou uma mensagem de
+  /// voz gravada no microfone (o texto sai antes, em mensagem própria, porque
+  /// o WhatsApp não aceita legenda em áudio). Um anexo por campanha, igual
+  /// para todas as variações do texto.
+  ///
+  /// O arquivo é CONVERTIDO UMA VEZ, no upload, e guardado pronto no storage
+  /// (`mediaUrl` é a chave, diretório `broadcast-<organizationId>`). Converter
+  /// a cada envio pagaria um ffmpeg por contato e, pior, um áudio que não
+  /// converte só apareceria no meio do disparo, como falha seguida pausando a
+  /// campanha — no upload ele falha na cara de quem está montando.
+  /// `mediaType`: `image` | `audio` (ver `BROADCAST_MEDIA_TYPES`).
+  mediaType     String?
+  mediaUrl      String?
+  mediaMimeType String?
+  mediaFilename String?
+  /// Duração da voz, medida na conversão — vai junto no envio, senão parte
+  /// dos aparelhos desenha a mensagem de voz quebrada.
+  mediaSeconds  Int?
+
   startedAt  DateTime?
   finishedAt DateTime?
   /// Quando a PRÓXIMA mensagem pode sair. É o relógio do disparo, e mora no
