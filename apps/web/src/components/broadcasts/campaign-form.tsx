@@ -133,13 +133,15 @@ export function CampaignForm({ campaign }: CampaignFormProps) {
 
   const previa = useMemo(
     () =>
-      resolveBroadcastTemplate(message || "", {
+      // Principal em branco (campanha com anexo): mostra a primeira variação
+      // preenchida, que é o que o sorteio da API pode mandar.
+      resolveBroadcastTemplate(message.trim() ? message : (variants.find((v) => v.trim()) ?? ""), {
         name: "Maria Souza",
         company: "Souza Comércio Ltda",
         phone: "(11) 99999-8888",
         fields: {},
       }),
-    [message],
+    [message, variants],
   );
 
   const intervaloInvertido = minInterval > maxInterval;
@@ -151,7 +153,9 @@ export function CampaignForm({ campaign }: CampaignFormProps) {
     Boolean(audienceId) &&
     Boolean(instanceId) &&
     // Com anexo o texto é opcional: dá para mandar só a imagem ou só a voz.
-    (message.trim().length > 0 || tipoAnexo !== null) &&
+    // Uma variação preenchida também conta como texto (a API sorteia só
+    // entre as que têm conteúdo).
+    ([message, ...variants].some((texto) => texto.trim().length > 0) || tipoAnexo !== null) &&
     !intervaloInvertido &&
     !precisaFunil &&
     !saving;
@@ -199,11 +203,15 @@ export function CampaignForm({ campaign }: CampaignFormProps) {
         await broadcastApi.campaigns.removeMedia(id);
       }
     } catch (err) {
-      setError(
-        `A campanha foi salva, mas o anexo não: ${
-          err instanceof ApiError ? err.message : "falha ao enviar o arquivo"
-        }`,
-      );
+      const motivo = err instanceof ApiError ? err.message : "falha ao enviar o arquivo";
+      // Na edição, quem tinha anexo e tentou trocar CONTINUA com o antigo —
+      // dizer só "o anexo não foi salvo" faria a pessoa achar que a campanha
+      // ficou sem anexo nenhum.
+      const anterior =
+        media?.kind === "new" && campaign?.media
+          ? " A campanha continua com o anexo anterior."
+          : "";
+      setError(`A campanha foi salva, mas o anexo novo não: ${motivo}${anterior}`);
       setSaving(false);
       return;
     }

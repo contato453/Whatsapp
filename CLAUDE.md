@@ -4491,7 +4491,13 @@ campanha manda. Cada parte vira uma `Message` na Inbox, com `mediaUrl` apontando
 a chave da campanha. **Envio pela metade não é retentado**: texto enviado e voz
 falhando levantam `BroadcastPartialSendError`, e a entrega vira `failed` na hora (com
 a parte que saiu ligada a ela) — retentar repetiria o texto no celular do cliente,
-que é exatamente a repetição que vira denúncia. Conta como falha seguida.
+que é exatamente a repetição que vira denúncia. Conta como falha seguida. Vale também
+para a mensagem que o WhatsApp aceitou e o banco não gravou. A entrega parcial ganha
+`sentAt`, e a resposta do cliente a ela conta como resposta (`handleBroadcastInbound`).
+**O sorteio usa só os textos com conteúdo** (`campaignTextOptions`): com anexo, a
+principal pode ficar em branco, e sortear o vazio mandaria a imagem sem a legenda das
+variações para parte da lista. O upload reconfere o status NA ESCRITA, porque a
+conversão leva segundos e alguém pode apertar Iniciar no meio.
 
 Trocar ou remover o anexo segue a trava do PATCH (`campaign_locked` depois de
 iniciada). Remover e excluir a campanha **não apagam o arquivo**: duplicar copia a

@@ -7,6 +7,7 @@ import { BROADCAST_LIMITS } from "@azvchat/shared";
 import { BroadcastWorker } from "../src/services/broadcast-worker.js";
 import type { MessageIngestService } from "../src/services/message-ingest.js";
 import type { MediaStorage } from "../src/lib/media-storage.js";
+import { BroadcastPartialSendError, sendBroadcastContent } from "../src/lib/broadcast-send.js";
 import { MemoryPrisma } from "./helpers/memory-prisma.js";
 
 /**
@@ -350,5 +351,47 @@ describe("motor de disparo com anexo", () => {
     expect(linha?.attempts).toBe(1);
     expect(String(linha?.failureReason)).toContain("mensagem de voz");
     expect(db.rows("broadcastCampaign")[0]?.consecutiveFailures).toBe(1);
+  });
+
+  it("texto principal vazio: o sorteio usa só as variações preenchidas", async () => {
+    const { db, worker, provider } = montar();
+    campanha(db, { ...imagem, message: "", messageVariants: ["Oi {{primeiro_nome}}, segue o cronograma."] });
+    entrega(db);
+
+    await worker.tick();
+
+    const payload = vi.mocked(provider.sendMedia).mock.calls[0]![2];
+    expect(payload.caption).toBe("Oi Ana, segue o cronograma.");
+  });
+
+  it("entregue ao WhatsApp mas não gravado vira envio pela metade, nunca falha comum", async () => {
+    const prisma = {
+      message: {
+        create: async () => {
+          throw new Error("conexão com o banco caiu");
+        },
+      },
+    } as unknown as PrismaClient;
+    const provider = {
+      sendText: vi.fn(async () => ({ externalMessageId: "ext-1", timestamp: new Date() })),
+    } as unknown as WhatsAppProvider;
+    const storage = { read: vi.fn(), save: vi.fn() } as unknown as MediaStorage;
+
+    await expect(
+      sendBroadcastContent(
+        { prisma, provider, storage },
+        {
+          organizationId: ORG,
+          conversationId: "conv-1",
+          instanceId: INSTANCIA,
+          jid: "5511999990001@s.whatsapp.net",
+          text: "Olá",
+          media: null,
+          senderName: "Disparo",
+          sentByUserId: null,
+          metadata: {},
+        },
+      ),
+    ).rejects.toBeInstanceOf(BroadcastPartialSendError);
   });
 });

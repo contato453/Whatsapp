@@ -498,7 +498,9 @@ export async function handleBroadcastInbound(
       organizationId: input.organizationId,
       conversationId: input.conversationId,
       repliedAt: null,
-      status: "sent",
+      // A entrega que falhou PELA METADE (o texto foi, a voz não) também
+      // conta: o cliente recebeu o texto e pode estar respondendo a ele.
+      OR: [{ status: "sent" }, { status: "failed", sentAt: { not: null } }],
     },
     orderBy: { sentAt: "desc" },
     select: {

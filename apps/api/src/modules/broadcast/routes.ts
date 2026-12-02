@@ -18,6 +18,7 @@ import {
   loadCountsForCampaigns,
   loadOptedOutPhones,
   readContactFields,
+  readMessageVariants,
   registerOptOut,
   serializeAudience,
   serializeCampaign,
@@ -33,7 +34,12 @@ import {
   readSpreadsheet,
   type ImportMapping,
 } from "../../lib/broadcast-import.js";
-import { campaignMedia, sendBroadcastContent } from "../../lib/broadcast-send.js";
+import {
+  BroadcastPartialSendError,
+  campaignMedia,
+  campaignTextOptions,
+  sendBroadcastContent,
+} from "../../lib/broadcast-send.js";
 import { prepareOutboundAudio } from "../../lib/outbound-audio.js";
 import { extensionFromMime } from "../../lib/media-storage.js";
 import type { AppDeps } from "../../types.js";
@@ -1006,11 +1012,25 @@ export async function broadcastRoutes(app: FastifyInstance, deps: AppDeps): Prom
             : (file.filename?.split(".").pop() ?? extensionFromMime(mimeType)),
       });
 
-      const campanha = await deps.prisma.broadcastCampaign.update({
-        where: { id },
+      // A conversão leva segundos, e alguém pode ter apertado Iniciar nesse
+      // meio-tempo. A trava de status é reconferida NA ESCRITA, senão o anexo
+      // de uma campanha já em andamento mudaria no meio da fila.
+      const gravadas = await deps.prisma.broadcastCampaign.updateMany({
+        where: { id, organizationId, status: { in: ["draft", "scheduled"] } },
         data: { mediaType, mediaUrl, mediaMimeType: mimeType, mediaFilename: filename, mediaSeconds: seconds },
+      });
+      if (gravadas.count === 0) {
+        throw new AppError(
+          "A campanha começou enquanto o anexo era preparado. Duplique para mudar o anexo.",
+          409,
+          "campaign_locked",
+        );
+      }
+      const campanha = await deps.prisma.broadcastCampaign.findFirst({
+        where: { id },
         include: campaignInclude,
       });
+      if (!campanha) throw new NotFoundError("Campanha");
       deps.audit.record({
         organizationId,
         userId: request.user.sub,
@@ -1130,7 +1150,11 @@ export async function broadcastRoutes(app: FastifyInstance, deps: AppDeps): Prom
 
       // Nem texto nem anexo: não há o que mandar. Barrado aqui, e não na
       // criação, porque o anexo sobe depois de a campanha existir.
-      if (campanha.message.trim().length === 0 && !campaignMedia(campanha)) {
+      if (
+        campaignTextOptions(campanha.message, readMessageVariants(campanha.messageVariants))
+          .length === 0 &&
+        !campaignMedia(campanha)
+      ) {
         throw new AppError(
           "A campanha está sem mensagem e sem anexo. Escreva o texto ou anexe uma imagem ou mensagem de voz.",
           422,
@@ -1276,7 +1300,11 @@ export async function broadcastRoutes(app: FastifyInstance, deps: AppDeps): Prom
       });
       if (!campanha) throw new NotFoundError("Campanha");
 
-      if (campanha.message.trim().length === 0 && !campaignMedia(campanha)) {
+      const textos = campaignTextOptions(
+        campanha.message,
+        readMessageVariants(campanha.messageVariants),
+      );
+      if (textos.length === 0 && !campaignMedia(campanha)) {
         throw new AppError(
           "A campanha está sem mensagem e sem anexo — não há o que testar.",
           422,
@@ -1303,7 +1331,8 @@ export async function broadcastRoutes(app: FastifyInstance, deps: AppDeps): Prom
         orderBy: { createdAt: "asc" },
       });
 
-      const texto = resolveBroadcastTemplate(campanha.message, {
+      // A principal quando tem texto; senão a primeira variação preenchida.
+      const texto = resolveBroadcastTemplate(textos[0] ?? "", {
         name: amostra?.name ?? "Maria Souza",
         company: amostra?.company ?? "Souza Comércio",
         phone: body.phone,
@@ -1321,21 +1350,30 @@ export async function broadcastRoutes(app: FastifyInstance, deps: AppDeps): Prom
         request.user.organizationId,
       );
       // O MESMO envio do motor: o teste prova o que a campanha vai mandar,
-      // anexo incluído.
-      await sendBroadcastContent(
-        { prisma: deps.prisma, provider: deps.provider, storage: deps.storage },
-        {
-          organizationId: request.user.organizationId,
-          conversationId: conversation.id,
-          instanceId: instancia.id,
-          jid: normalizado.jid,
-          text: texto,
-          media: campaignMedia(campanha),
-          senderName: `Teste de disparo (${campanha.name})`,
-          sentByUserId: request.user.sub,
-          metadata: { origem: "broadcast-test", broadcastCampaignId: campanha.id },
-        },
-      );
+      // anexo incluído. Envio pela metade vira 422 com a frase clara — um 500
+      // genérico faria a pessoa apertar "testar" de novo e receber o texto
+      // duas vezes.
+      try {
+        await sendBroadcastContent(
+          { prisma: deps.prisma, provider: deps.provider, storage: deps.storage },
+          {
+            organizationId: request.user.organizationId,
+            conversationId: conversation.id,
+            instanceId: instancia.id,
+            jid: normalizado.jid,
+            text: texto,
+            media: campaignMedia(campanha),
+            senderName: `Teste de disparo (${campanha.name})`,
+            sentByUserId: request.user.sub,
+            metadata: { origem: "broadcast-test", broadcastCampaignId: campanha.id },
+          },
+        );
+      } catch (err) {
+        if (err instanceof BroadcastPartialSendError) {
+          throw new AppError(err.message, 422, "partial_send");
+        }
+        throw err;
+      }
 
       deps.audit.record({
         organizationId: request.user.organizationId,

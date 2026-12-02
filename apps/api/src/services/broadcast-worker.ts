@@ -24,6 +24,7 @@ import type { MediaStorage } from "../lib/media-storage.js";
 import {
   BroadcastPartialSendError,
   campaignMedia,
+  campaignTextOptions,
   sendBroadcastContent,
 } from "../lib/broadcast-send.js";
 
@@ -333,8 +334,12 @@ export class BroadcastWorker {
 
     // 6. O texto. Sorteia entre a principal e as variações — mil mensagens
     //    idênticas é o padrão mais fácil de reconhecer que existe.
-    const variantes = [campaign.message, ...readMessageVariants(campaign.messageVariants)];
-    const escolhida = variantes[Math.floor(Math.random() * variantes.length)] ?? campaign.message;
+    //    Só os textos com conteúdo entram no sorteio (ver `campaignTextOptions`).
+    const variantes = campaignTextOptions(
+      campaign.message,
+      readMessageVariants(campaign.messageVariants),
+    );
+    const escolhida = variantes[Math.floor(Math.random() * variantes.length)] ?? "";
     const contato = delivery.contactId
       ? await this.prisma.broadcastContact.findUnique({
           where: { id: delivery.contactId },
@@ -440,6 +445,10 @@ export class BroadcastWorker {
           failureReason: err instanceof Error ? err.message : "Falha desconhecida no envio",
           ...(parcial
             ? {
+                // `sentAt` marca que algo chegou ao cliente: é por ele que a
+                // resposta do contato acha esta entrega (ver
+                // `handleBroadcastInbound`).
+                sentAt: new Date(),
                 conversationId: conversation.id,
                 messageId: err.sentMessageIds[0] ?? null,
                 content: texto,
