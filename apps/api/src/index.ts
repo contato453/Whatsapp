@@ -146,7 +146,7 @@ async function main(): Promise<void> {
   // INJETADO nele: é o disparo que cria o card do CRM quando um contato
   // responde, e a ingestão só avisa que chegou mensagem. Mesma inversão de
   // ordem que o `aiRuntime` já obrigava, pelo mesmo motivo.
-  const broadcastWorker = new BroadcastWorker(prisma, provider, ingest, io, logger);
+  const broadcastWorker = new BroadcastWorker(prisma, provider, ingest, storage, io, logger);
 
   // Maya no WhatsApp: desligada (e calada no boot só com um aviso) quando
   // falta configuração. Injetada no instance-manager como o `aiRuntime`.

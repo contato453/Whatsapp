@@ -6,6 +6,7 @@ import type { WhatsAppProvider } from "@azvchat/whatsapp";
 import { BROADCAST_LIMITS } from "@azvchat/shared";
 import { BroadcastWorker } from "../src/services/broadcast-worker.js";
 import type { MessageIngestService } from "../src/services/message-ingest.js";
+import type { MediaStorage } from "../src/lib/media-storage.js";
 import { MemoryPrisma } from "./helpers/memory-prisma.js";
 
 /**
@@ -26,7 +27,9 @@ import { MemoryPrisma } from "./helpers/memory-prisma.js";
 const ORG = "org-1";
 const INSTANCIA = "inst-1";
 
-function montar(overrides: { sendText?: () => Promise<unknown> } = {}) {
+function montar(
+  overrides: { sendText?: () => Promise<unknown>; sendMedia?: () => Promise<unknown> } = {},
+) {
   const db = new MemoryPrisma();
   db.seed("whatsAppInstance", { id: INSTANCIA, organizationId: ORG, name: "Comercial", status: "connected" });
   db.seed("conversation", {
@@ -42,7 +45,18 @@ function montar(overrides: { sendText?: () => Promise<unknown> } = {}) {
     overrides.sendText ??
     (async () => ({ externalMessageId: `ext-${Math.random()}`, timestamp: new Date() }));
 
-  const provider = { sendText: vi.fn(sendText) } as unknown as WhatsAppProvider;
+  const sendMedia =
+    overrides.sendMedia ??
+    (async () => ({ externalMessageId: `ext-${Math.random()}`, timestamp: new Date() }));
+
+  const provider = {
+    sendText: vi.fn(sendText),
+    sendMedia: vi.fn(sendMedia),
+  } as unknown as WhatsAppProvider;
+  const storage = {
+    save: vi.fn(async () => "nova-chave"),
+    read: vi.fn(async () => Buffer.from("arquivo")),
+  } as unknown as MediaStorage;
   const ingest = {
     ensureConversation: async () => ({ id: "conv-1", organizationId: ORG }),
   } as unknown as MessageIngestService;
@@ -52,10 +66,11 @@ function montar(overrides: { sendText?: () => Promise<unknown> } = {}) {
     db.client() as PrismaClient,
     provider,
     ingest,
+    storage,
     io,
     pino({ level: "silent" }),
   );
-  return { db, worker, provider };
+  return { db, worker, provider, storage };
 }
 
 function campanha(db: MemoryPrisma, extra: Record<string, unknown> = {}) {
@@ -217,5 +232,123 @@ describe("motor de disparo", () => {
     const camp = db.rows("broadcastCampaign")[0];
     expect(camp?.status).toBe("completed");
     expect(camp?.finishedAt).toBeInstanceOf(Date);
+  });
+});
+
+/**
+ * O ANEXO DA CAMPANHA. Imagem leva o texto de legenda, numa mensagem só; voz
+ * não aceita legenda no WhatsApp, então o texto sai antes, em mensagem
+ * própria. O caso que mais importa é o do meio do caminho: texto enviado e
+ * voz falhando NÃO pode ser retentado, senão o cliente recebe o texto duas
+ * (ou três) vezes.
+ */
+describe("motor de disparo com anexo", () => {
+  const imagem = {
+    mediaType: "image",
+    mediaUrl: "broadcast-org-1/cronograma.png",
+    mediaMimeType: "image/png",
+    mediaFilename: "cronograma.png",
+    mediaSeconds: null,
+  };
+  const voz = {
+    mediaType: "audio",
+    mediaUrl: "broadcast-org-1/recado.ogg",
+    mediaMimeType: "audio/ogg; codecs=opus",
+    mediaFilename: null,
+    mediaSeconds: 12,
+  };
+
+  it("imagem sai numa mensagem só, com o texto de legenda", async () => {
+    const { db, worker, provider, storage } = montar();
+    campanha(db, imagem);
+    entrega(db);
+
+    await worker.tick();
+
+    expect(provider.sendText).not.toHaveBeenCalled();
+    expect(provider.sendMedia).toHaveBeenCalledTimes(1);
+    expect(storage.read).toHaveBeenCalledWith("broadcast-org-1/cronograma.png");
+    const payload = vi.mocked(provider.sendMedia).mock.calls[0]![2];
+    expect(payload.type).toBe("image");
+    expect(payload.caption).toBe("Olá Ana, aqui é do escritório.");
+
+    const mensagens = db.rows("message");
+    expect(mensagens).toHaveLength(1);
+    expect(mensagens[0]?.type).toBe("image");
+    expect(mensagens[0]?.mediaUrl).toBe("broadcast-org-1/cronograma.png");
+    expect(db.rows("broadcastDelivery")[0]?.status).toBe("sent");
+  });
+
+  it("imagem sem texto sai sem legenda", async () => {
+    const { db, worker, provider } = montar();
+    campanha(db, { ...imagem, message: "" });
+    entrega(db);
+
+    await worker.tick();
+
+    const payload = vi.mocked(provider.sendMedia).mock.calls[0]![2];
+    expect(payload.caption).toBeUndefined();
+    expect(db.rows("broadcastDelivery")[0]?.content).toBe("[Imagem]");
+  });
+
+  it("voz: texto antes, mensagem de voz depois", async () => {
+    const ordem: string[] = [];
+    const { db, worker, provider } = montar({
+      sendText: async () => {
+        ordem.push("texto");
+        return { externalMessageId: "ext-t", timestamp: new Date() };
+      },
+      sendMedia: async () => {
+        ordem.push("voz");
+        return { externalMessageId: "ext-v", timestamp: new Date() };
+      },
+    });
+    campanha(db, voz);
+    entrega(db);
+
+    await worker.tick();
+
+    expect(ordem).toEqual(["texto", "voz"]);
+    const payload = vi.mocked(provider.sendMedia).mock.calls[0]![2];
+    expect(payload.type).toBe("audio");
+    expect(payload.asVoiceNote).toBe(true);
+    expect(payload.seconds).toBe(12);
+    expect(payload.caption).toBeUndefined();
+    expect(db.rows("message").map((m) => m.type)).toEqual(["text", "audio"]);
+    expect(db.rows("broadcastDelivery")[0]?.status).toBe("sent");
+  });
+
+  it("voz sem texto sai sozinha", async () => {
+    const { db, worker, provider } = montar();
+    campanha(db, { ...voz, message: "   " });
+    entrega(db);
+
+    await worker.tick();
+
+    expect(provider.sendText).not.toHaveBeenCalled();
+    expect(provider.sendMedia).toHaveBeenCalledTimes(1);
+    expect(db.rows("broadcastDelivery")[0]?.content).toBe("[Mensagem de voz]");
+  });
+
+  it("voz que falha depois do texto não é retentada", async () => {
+    const { db, worker, provider } = montar({
+      sendMedia: async () => {
+        throw new Error("timeout no upload");
+      },
+    });
+    campanha(db, voz);
+    entrega(db);
+
+    await worker.tick();
+    // A próxima volta não pode reenviar o texto para a mesma pessoa.
+    db.rows("broadcastCampaign")[0]!.nextSendAt = null;
+    await worker.tick();
+
+    expect(provider.sendText).toHaveBeenCalledTimes(1);
+    const linha = db.rows("broadcastDelivery")[0];
+    expect(linha?.status).toBe("failed");
+    expect(linha?.attempts).toBe(1);
+    expect(String(linha?.failureReason)).toContain("mensagem de voz");
+    expect(db.rows("broadcastCampaign")[0]?.consecutiveFailures).toBe(1);
   });
 });
