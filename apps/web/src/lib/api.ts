@@ -1684,6 +1684,24 @@ export const broadcastApi = {
         .then((d) => d.campaign),
     testSend: (id: string, phone: string) =>
       api.post<{ sent: boolean; content: string }>(`/broadcast/campaigns/${id}/test-send`, { phone }),
+    /**
+     * Anexo da campanha: imagem ou a gravação do microfone. A API converte a
+     * voz uma vez aqui, no upload — falha de conversão volta como 422 nesta
+     * chamada, e não no meio do disparo.
+     */
+    uploadMedia: (id: string, file: File) => {
+      const form = new FormData();
+      form.append("file", file);
+      return api
+        .postForm<{ campaign: BroadcastCampaignDto }>(`/broadcast/campaigns/${id}/media`, form)
+        .then((d) => d.campaign);
+    },
+    removeMedia: (id: string) =>
+      api
+        .delete<{ campaign: BroadcastCampaignDto }>(`/broadcast/campaigns/${id}/media`)
+        .then((d) => d.campaign),
+    /** O arquivo do anexo, autenticado — nada de `src` apontando para a API. */
+    mediaBlobUrl: (id: string) => fetchAuthedBlobUrl(`/broadcast/campaigns/${id}/media`),
     deliveries: (id: string, params: { status?: BroadcastDeliveryStatus; cursor?: string } = {}) => {
       const search = new URLSearchParams();
       if (params.status) search.set("status", params.status);

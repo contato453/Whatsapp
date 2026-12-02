@@ -8,6 +8,7 @@ import {
   BROADCAST_CRM_MODE_LABELS,
   BROADCAST_DELIVERY_STATUSES,
   BROADCAST_DELIVERY_STATUS_LABELS,
+  BROADCAST_MEDIA_TYPE_LABELS,
   BROADCAST_PAUSE_REASON_LABELS,
   BROADCAST_SKIP_REASON_LABELS,
   estimateCampaignMinutes,
@@ -18,6 +19,7 @@ import {
 } from "@azvchat/shared";
 import { ApiError, broadcastApi } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import { CampaignMediaPreview } from "@/components/broadcasts/campaign-media";
 import { Button, Card, EmptyState, Input, Modal, Spinner } from "@/components/ui";
 import {
   BroadcastHeader,
@@ -386,8 +388,20 @@ export default function BroadcastDetailPage() {
             <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-slate-500">
               Mensagem
             </p>
-            <p className="whitespace-pre-wrap text-xs text-slate-700">{campaign.message}</p>
+            {campaign.message.trim() ? (
+              <p className="whitespace-pre-wrap text-xs text-slate-700">{campaign.message}</p>
+            ) : (
+              <p className="text-xs italic text-slate-400">Sem texto — só o anexo.</p>
+            )}
           </div>
+          {campaign.media && (
+            <div className="border-t border-slate-100 pt-3">
+              <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                Anexo · {BROADCAST_MEDIA_TYPE_LABELS[campaign.media.type]}
+              </p>
+              <CampaignMediaPreview campaignId={campaign.id} media={campaign.media} />
+            </div>
+          )}
         </Card>
       </div>
 

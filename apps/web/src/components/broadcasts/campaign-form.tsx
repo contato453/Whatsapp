@@ -24,6 +24,11 @@ import {
   type BroadcastOptionsDto,
 } from "@/lib/api";
 import { Button, Card, Field, Input, Spinner, Textarea } from "@/components/ui";
+import {
+  CampaignMediaPicker,
+  draftMediaType,
+  type CampaignMediaDraft,
+} from "@/components/broadcasts/campaign-media";
 
 /**
  * O FORMULÁRIO DA CAMPANHA — usado para criar e para editar o rascunho.
@@ -81,6 +86,12 @@ export function CampaignForm({ campaign }: CampaignFormProps) {
   const [crmPipelineId, setCrmPipelineId] = useState(campaign?.crmPipelineId ?? "");
   const [crmStageId, setCrmStageId] = useState(campaign?.crmStageId ?? "");
   const [tagId, setTagId] = useState(campaign?.tagId ?? "");
+  const [media, setMedia] = useState<CampaignMediaDraft>(
+    campaign?.media ? { kind: "saved", media: campaign.media } : null,
+  );
+  // Campanha criada nesta tela cujo anexo falhou ao subir: o próximo salvar
+  // ATUALIZA essa, em vez de criar uma segunda campanha igual.
+  const [savedId, setSavedId] = useState<string | null>(campaign?.id ?? null);
 
   useEffect(() => {
     void (async () => {
@@ -134,11 +145,13 @@ export function CampaignForm({ campaign }: CampaignFormProps) {
   const intervaloInvertido = minInterval > maxInterval;
   const precisaFunil = crmMode !== "never" && !crmPipelineId;
 
+  const tipoAnexo = draftMediaType(media);
   const podeSalvar =
     name.trim().length >= 2 &&
     Boolean(audienceId) &&
     Boolean(instanceId) &&
-    message.trim().length > 0 &&
+    // Com anexo o texto é opcional: dá para mandar só a imagem ou só a voz.
+    (message.trim().length > 0 || tipoAnexo !== null) &&
     !intervaloInvertido &&
     !precisaFunil &&
     !saving;
@@ -162,15 +175,39 @@ export function CampaignForm({ campaign }: CampaignFormProps) {
       crmStageId: crmStageId || null,
       tagId: tagId || null,
     };
+    let id = savedId;
     try {
-      const salva = campaign
-        ? await broadcastApi.campaigns.update(campaign.id, payload)
+      const salva = id
+        ? await broadcastApi.campaigns.update(id, payload)
         : await broadcastApi.campaigns.create(payload);
-      router.push(`/automations/broadcasts/${salva.id}`);
+      id = salva.id;
+      setSavedId(salva.id);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Não foi possível salvar a campanha");
       setSaving(false);
+      return;
     }
+
+    // O anexo vai DEPOIS do texto: na criação a campanha ainda não existia.
+    // Falhou aqui (ex.: a voz não converteu), a campanha já está salva e a
+    // tela fica, com o erro, para a pessoa regravar sem perder o resto.
+    try {
+      if (media?.kind === "new") {
+        const atualizada = await broadcastApi.campaigns.uploadMedia(id, media.file);
+        if (atualizada.media) setMedia({ kind: "saved", media: atualizada.media });
+      } else if (media === null && campaign?.media) {
+        await broadcastApi.campaigns.removeMedia(id);
+      }
+    } catch (err) {
+      setError(
+        `A campanha foi salva, mas o anexo não: ${
+          err instanceof ApiError ? err.message : "falha ao enviar o arquivo"
+        }`,
+      );
+      setSaving(false);
+      return;
+    }
+    router.push(`/automations/broadcasts/${id}`);
   }
 
   function inserirVariavel(chave: string) {
@@ -250,6 +287,7 @@ export function CampaignForm({ campaign }: CampaignFormProps) {
             value={message}
             onChange={(event) => setMessage(event.target.value)}
             rows={6}
+            aria-label="Texto da mensagem"
             maxLength={BROADCAST_LIMITS.MESSAGE_MAX_LENGTH}
             placeholder={"Olá {{primeiro_nome}}, {{saudacao}}!\n\nAqui é do escritório..."}
           />
@@ -269,12 +307,58 @@ export function CampaignForm({ campaign }: CampaignFormProps) {
               Colunas extras da planilha: {"{{campo.cidade}}"}, {"{{campo.vencimento}}"}…
             </span>
           </div>
-          {message.trim().length > 0 && (
+          {/* Anexo: imagem (legenda = texto) ou mensagem de voz (depois do texto). */}
+          <div className="space-y-2 border-t border-slate-100 pt-4">
+            <div>
+              <p className="text-xs font-medium text-slate-700">Anexo (opcional)</p>
+              <p className="text-[11px] text-slate-500">
+                Uma imagem ou uma mensagem de voz, igual para todos os contatos. Com anexo, o texto
+                pode ficar em branco.
+              </p>
+            </div>
+            <CampaignMediaPicker
+              campaignId={savedId ?? undefined}
+              value={media}
+              onChange={setMedia}
+              disabled={saving}
+            />
+            {tipoAnexo && (
+              <p className="flex items-start gap-1.5 rounded-lg bg-amber-50 p-2 text-[11px] text-amber-800">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                O mesmo arquivo indo para muitos números é um padrão que o WhatsApp reconhece. Use
+                as variações do texto e um ritmo mais cauteloso em listas grandes.
+              </p>
+            )}
+          </div>
+
+          {(message.trim().length > 0 || tipoAnexo) && (
             <div className="rounded-lg bg-slate-50 p-3">
               <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-slate-500">
                 Como um contato vê
               </p>
-              <p className="whitespace-pre-wrap text-sm text-slate-800">{previa}</p>
+              <ul className="space-y-1.5 text-sm text-slate-800">
+                {tipoAnexo === "image" ? (
+                  <li>
+                    <span className="mr-1.5 rounded bg-slate-200 px-1.5 py-0.5 text-[11px] text-slate-600">
+                      📷 Imagem
+                    </span>
+                    {previa.trim() && (
+                      <span className="mt-1 block whitespace-pre-wrap">{previa}</span>
+                    )}
+                  </li>
+                ) : (
+                  <>
+                    {previa.trim() && <li className="whitespace-pre-wrap">{previa}</li>}
+                    {tipoAnexo === "audio" && (
+                      <li>
+                        <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[11px] text-slate-600">
+                          🎤 Mensagem de voz
+                        </span>
+                      </li>
+                    )}
+                  </>
+                )}
+              </ul>
             </div>
           )}
           {variaveisUsadas.length > 0 && (

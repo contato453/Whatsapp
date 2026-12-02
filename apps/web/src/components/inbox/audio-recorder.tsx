@@ -26,8 +26,18 @@ export function AudioRecorder({
   disabled,
   onSend,
   onActiveChange,
+  idleLabel,
+  sendLabel = "Enviar",
 }: {
   disabled?: boolean;
+  /**
+   * Texto ao lado do microfone no estado parado. O composer não usa (o ícone
+   * basta no meio da barra); o anexo do disparo usa, porque lá o botão está
+   * sozinho num formulário e um microfone sem legenda não diz o que faz.
+   */
+  idleLabel?: string;
+  /** Rótulo do botão de confirmar a gravação ("Enviar" no composer). */
+  sendLabel?: string;
   onSend: (file: File) => Promise<void> | void;
   /**
    * Avisa quando há gravação em andamento ou áudio em revisão. O composer usa
@@ -115,9 +125,13 @@ export function AudioRecorder({
           onClick={() => void startRecording()}
           disabled={disabled}
           title="Gravar áudio"
-          className="mb-1 rounded-lg p-2 text-slate-600 transition-colors hover:bg-slate-100 disabled:opacity-50"
+          className={cn(
+            "mb-1 rounded-lg p-2 text-slate-600 transition-colors hover:bg-slate-100 disabled:opacity-50",
+            idleLabel && "flex items-center gap-1.5 border border-slate-200 px-3 text-xs",
+          )}
         >
           <Mic className="h-4 w-4" />
+          {idleLabel}
         </button>
         {error && (
           <p className="absolute bottom-full left-0 mb-1 w-56 rounded bg-red-50 p-1.5 text-[11px] text-red-600">
@@ -169,10 +183,10 @@ export function AudioRecorder({
         type="button"
         onClick={() => void send()}
         disabled={disabled}
-        title="Enviar áudio"
+        title={sendLabel === "Enviar" ? "Enviar áudio" : sendLabel}
         className="flex items-center gap-1 rounded-full bg-brand-550 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-brand-600 disabled:opacity-50"
       >
-        <Send className="h-3 w-3" /> Enviar
+        <Send className="h-3 w-3" /> {sendLabel}
       </button>
     </div>
   );
