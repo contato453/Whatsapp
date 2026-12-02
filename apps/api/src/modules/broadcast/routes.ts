@@ -4,6 +4,7 @@ import {
   BROADCAST_CRM_MODES,
   BROADCAST_DELIVERY_STATUSES,
   BROADCAST_LIMITS,
+  broadcastMediaTypeFromMime,
   normalizeBrazilPhone,
   normalizeColumnKey,
   resolveBroadcastTemplate,
@@ -32,6 +33,9 @@ import {
   readSpreadsheet,
   type ImportMapping,
 } from "../../lib/broadcast-import.js";
+import { campaignMedia, sendBroadcastContent } from "../../lib/broadcast-send.js";
+import { prepareOutboundAudio } from "../../lib/outbound-audio.js";
+import { extensionFromMime } from "../../lib/media-storage.js";
 import type { AppDeps } from "../../types.js";
 
 /**
@@ -600,7 +604,11 @@ export async function broadcastRoutes(app: FastifyInstance, deps: AppDeps): Prom
     name: z.string().min(2, "Dê um nome à campanha").max(120),
     audienceId: z.string().uuid(),
     whatsappInstanceId: z.string().uuid(),
-    message: z.string().min(1, "Escreva a mensagem").max(BROADCAST_LIMITS.MESSAGE_MAX_LENGTH),
+    // Pode ir vazio: com anexo, a campanha pode ser só a imagem ou só a voz.
+    // Quem barra "nem texto nem anexo" é o `start` (`nothing_to_say`), porque
+    // na criação o anexo ainda não subiu — ele é enviado depois de a
+    // campanha existir.
+    message: z.string().max(BROADCAST_LIMITS.MESSAGE_MAX_LENGTH).default(""),
     messageVariants: z
       .array(z.string().min(1).max(BROADCAST_LIMITS.MESSAGE_MAX_LENGTH))
       .max(BROADCAST_LIMITS.MAX_MESSAGE_VARIANTS)
@@ -881,6 +889,14 @@ export async function broadcastRoutes(app: FastifyInstance, deps: AppDeps): Prom
           crmPipelineId: original.crmPipelineId,
           crmStageId: original.crmStageId,
           tagId: original.tagId,
+          // O anexo vai junto, apontando para o MESMO arquivo: o storage
+          // nunca apaga, então a chave compartilhada não fica órfã quando
+          // uma das duas campanhas for excluída.
+          mediaType: original.mediaType,
+          mediaUrl: original.mediaUrl,
+          mediaMimeType: original.mediaMimeType,
+          mediaFilename: original.mediaFilename,
+          mediaSeconds: original.mediaSeconds,
           createdById: request.user.sub,
         },
         include: campaignInclude,
@@ -905,6 +921,157 @@ export async function broadcastRoutes(app: FastifyInstance, deps: AppDeps): Prom
           replied: 0,
         }),
       });
+    },
+  );
+
+  // ==========================================================
+  // Anexo da campanha — imagem ou mensagem de voz
+  // ==========================================================
+
+  /** Campanha da organização que ainda aceita troca de anexo. */
+  async function campanhaEditavel(organizationId: string, id: string) {
+    const campanha = await deps.prisma.broadcastCampaign.findFirst({
+      where: { id, organizationId },
+    });
+    if (!campanha) throw new NotFoundError("Campanha");
+    // A mesma trava do PATCH: com a fila andando, trocar o anexo faria parte
+    // da lista receber uma coisa e parte outra, sem o histórico dizer quem.
+    if (campanha.status !== "draft" && campanha.status !== "scheduled") {
+      throw new AppError(
+        "Campanha que já começou não pode trocar de anexo. Duplique para mudar.",
+        409,
+        "campaign_locked",
+      );
+    }
+    return campanha;
+  }
+
+  /**
+   * Sobe o anexo. Imagem (JPEG, PNG ou WebP) é guardada como veio; áudio é a
+   * gravação do microfone e é CONVERTIDO AQUI, uma vez, para a mensagem de
+   * voz do WhatsApp — a mesma `prepareOutboundAudio` do composer. Áudio que
+   * não converte falha agora, com 422, na tela de quem está montando, e não
+   * no meio do disparo.
+   */
+  app.post(
+    "/broadcast/campaigns/:id/media",
+    { preHandler: requirePermission(deps, "broadcast.campaign.manage") },
+    async (request) => {
+      const { id } = idParams.parse(request.params);
+      const organizationId = request.user.organizationId;
+      await campanhaEditavel(organizationId, id);
+
+      const file = await request.file();
+      if (!file) throw new AppError("Arquivo é obrigatório", 400, "file_required");
+      let buffer = await file.toBuffer();
+      let mimeType = file.mimetype || "application/octet-stream";
+      const mediaType = broadcastMediaTypeFromMime(mimeType);
+      if (!mediaType) {
+        throw new AppError(
+          "Anexe uma imagem JPG, PNG ou WebP, ou grave uma mensagem de voz.",
+          400,
+          "unsupported_media_type",
+        );
+      }
+
+      let seconds: number | null = null;
+      let filename = file.filename || null;
+      if (mediaType === "audio") {
+        const prepared = await prepareOutboundAudio(buffer, mimeType, true, deps.logger);
+        if (
+          prepared.seconds !== undefined &&
+          prepared.seconds > BROADCAST_LIMITS.MAX_VOICE_NOTE_SECONDS
+        ) {
+          throw new AppError(
+            `A mensagem de voz tem mais de ${Math.floor(BROADCAST_LIMITS.MAX_VOICE_NOTE_SECONDS / 60)} minutos. Grave um recado mais curto.`,
+            422,
+            "voice_note_too_long",
+          );
+        }
+        buffer = prepared.data;
+        mimeType = prepared.mimeType;
+        seconds = prepared.seconds !== undefined ? Math.round(prepared.seconds) : null;
+        // O nome que o navegador inventou (.webm) mentiria sobre o arquivo
+        // convertido; mensagem de voz não tem nome para o cliente mesmo.
+        filename = null;
+      }
+
+      // Diretório da organização, não de um número: o anexo não pertence a
+      // conexão alguma e sobrevive à troca do número da campanha.
+      const mediaUrl = await deps.storage.save(buffer, {
+        instanceId: `broadcast-${organizationId}`,
+        extension:
+          mediaType === "audio"
+            ? extensionFromMime(mimeType)
+            : (file.filename?.split(".").pop() ?? extensionFromMime(mimeType)),
+      });
+
+      const campanha = await deps.prisma.broadcastCampaign.update({
+        where: { id },
+        data: { mediaType, mediaUrl, mediaMimeType: mimeType, mediaFilename: filename, mediaSeconds: seconds },
+        include: campaignInclude,
+      });
+      deps.audit.record({
+        organizationId,
+        userId: request.user.sub,
+        action: "broadcast.campaign_media_updated",
+        entityType: "BroadcastCampaign",
+        entityId: id,
+        metadata: { name: campanha.name, mediaType, seconds },
+      });
+      const counts = await loadCampaignCounts(deps.prisma, id);
+      return { campaign: serializeCampaign(campanha as unknown as CampaignRow, counts) };
+    },
+  );
+
+  app.delete(
+    "/broadcast/campaigns/:id/media",
+    { preHandler: requirePermission(deps, "broadcast.campaign.manage") },
+    async (request) => {
+      const { id } = idParams.parse(request.params);
+      const organizationId = request.user.organizationId;
+      const atual = await campanhaEditavel(organizationId, id);
+      // O arquivo NÃO é apagado do storage: uma cópia duplicada pode apontar
+      // para ele, e as mensagens já enviadas por campanhas anteriores também.
+      const campanha = await deps.prisma.broadcastCampaign.update({
+        where: { id },
+        data: {
+          mediaType: null,
+          mediaUrl: null,
+          mediaMimeType: null,
+          mediaFilename: null,
+          mediaSeconds: null,
+        },
+        include: campaignInclude,
+      });
+      deps.audit.record({
+        organizationId,
+        userId: request.user.sub,
+        action: "broadcast.campaign_media_removed",
+        entityType: "BroadcastCampaign",
+        entityId: id,
+        metadata: { name: campanha.name, mediaType: atual.mediaType },
+      });
+      const counts = await loadCampaignCounts(deps.prisma, id);
+      return { campaign: serializeCampaign(campanha as unknown as CampaignRow, counts) };
+    },
+  );
+
+  /** O arquivo do anexo, para a tela mostrar a imagem ou tocar a voz. */
+  app.get(
+    "/broadcast/campaigns/:id/media",
+    { preHandler: requirePermission(deps, "broadcast.view") },
+    async (request, reply) => {
+      const { id } = idParams.parse(request.params);
+      const campanha = await deps.prisma.broadcastCampaign.findFirst({
+        where: { id, organizationId: request.user.organizationId },
+        select: { mediaUrl: true, mediaMimeType: true },
+      });
+      if (!campanha?.mediaUrl) throw new NotFoundError("Anexo");
+      const data = await deps.storage.read(campanha.mediaUrl);
+      reply.header("Content-Type", campanha.mediaMimeType ?? "application/octet-stream");
+      reply.header("Cache-Control", "private, no-store");
+      return reply.send(data);
     },
   );
 
@@ -958,6 +1125,16 @@ export async function broadcastRoutes(app: FastifyInstance, deps: AppDeps): Prom
           `A campanha "${ocupada.name}" já está disparando por esta conexão. Espere ela terminar.`,
           409,
           "instance_busy",
+        );
+      }
+
+      // Nem texto nem anexo: não há o que mandar. Barrado aqui, e não na
+      // criação, porque o anexo sobe depois de a campanha existir.
+      if (campanha.message.trim().length === 0 && !campaignMedia(campanha)) {
+        throw new AppError(
+          "A campanha está sem mensagem e sem anexo. Escreva o texto ou anexe uma imagem ou mensagem de voz.",
+          422,
+          "nothing_to_say",
         );
       }
 
@@ -1099,6 +1276,14 @@ export async function broadcastRoutes(app: FastifyInstance, deps: AppDeps): Prom
       });
       if (!campanha) throw new NotFoundError("Campanha");
 
+      if (campanha.message.trim().length === 0 && !campaignMedia(campanha)) {
+        throw new AppError(
+          "A campanha está sem mensagem e sem anexo — não há o que testar.",
+          422,
+          "nothing_to_say",
+        );
+      }
+
       const normalizado = normalizeBrazilPhone(body.phone);
       if (!normalizado.ok) throw new AppError("Telefone inválido.", 422, "telefone_invalido");
 
@@ -1135,22 +1320,22 @@ export async function broadcastRoutes(app: FastifyInstance, deps: AppDeps): Prom
         },
         request.user.organizationId,
       );
-      const resultado = await deps.provider.sendText(instancia.id, normalizado.jid, texto);
-      await deps.prisma.message.create({
-        data: {
+      // O MESMO envio do motor: o teste prova o que a campanha vai mandar,
+      // anexo incluído.
+      await sendBroadcastContent(
+        { prisma: deps.prisma, provider: deps.provider, storage: deps.storage },
+        {
           organizationId: request.user.organizationId,
           conversationId: conversation.id,
-          externalMessageId: resultado.externalMessageId,
-          direction: "outbound",
-          type: "text",
-          content: texto,
+          instanceId: instancia.id,
+          jid: normalizado.jid,
+          text: texto,
+          media: campaignMedia(campanha),
           senderName: `Teste de disparo (${campanha.name})`,
-          timestamp: resultado.timestamp,
-          status: "sent",
           sentByUserId: request.user.sub,
           metadata: { origem: "broadcast-test", broadcastCampaignId: campanha.id },
         },
-      });
+      );
 
       deps.audit.record({
         organizationId: request.user.organizationId,
