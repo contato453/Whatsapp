@@ -4784,3 +4784,13 @@ desconhecido fica em `pendingCallStatus` (teto de 200) até o `startCall` confir
 teste de provider usa o formato real do tráfego, não o mais conveniente. O script de checagem
 mostra também a linha do tempo de cada ligação com hora, que separa o navegador desistindo
 sozinho (desligou 1 a 3 s depois de discar: o áudio não montou) de gente que cansou de esperar.
+
+**A TELA também perdia o que chegava antes do id (corrigido em 06/12/2026).** O conserto de
+01/12 fez o provider reemitir o "tocando" guardado DE DENTRO do `startCall`, ou seja, sempre
+antes de a resposta HTTP sair; e o painel (`call-context.tsx`) comparava `payload.callId` com
+um `callId` ainda nulo e jogava fora. Resultado: nessas discagens o "Tocando no aparelho do
+cliente" nunca aparecia e, se o cliente recusasse rápido, o painel ficava em "Chamando…". Agora
+o status que chega enquanto a discagem de saída não tem id fica em `EarlyCallStatusBuffer`
+(`apps/web/src/lib/call-early-status.ts`, teto de 20) e é reaplicado na ordem assim que o
+`startCall` devolve o id; um fim reaplicado encerra ali, sem tom nem WebRTC. O `callRef` passa
+a ser atualizado na hora (não só no render) na discagem, para nenhum evento cair no vão.
