@@ -18,6 +18,7 @@ import {
 import { ApiError, callsApi } from "@/lib/api";
 import { callAudioErrorMessage } from "@/lib/call-audio-error";
 import { CallTonePlayer } from "@/lib/call-tones";
+import { EarlyCallStatusBuffer, isTerminalCallStatus } from "@/lib/call-early-status";
 import { useSocket } from "@/lib/socket-context";
 import { CallPanel } from "@/components/inbox/call-panel";
 
@@ -106,6 +107,8 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
    * chegar antes de o WebRTC terminar de montar o microfone. */
   const answeredRef = useRef(false);
   const hideTimerRef = useRef<number | null>(null);
+  /** Status que chegou pelo socket enquanto a discagem ainda não tinha id. */
+  const earlyStatusRef = useRef(new EarlyCallStatusBuffer());
 
   const tones = useCallback((): CallTonePlayer => {
     if (!tonesRef.current) tonesRef.current = new CallTonePlayer();
@@ -267,13 +270,61 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     [cleanupMedia, scheduleHide, setMicLive, tones],
   );
 
+  // O outro lado atendeu / desligou: só chega pelo evento de status (a nossa
+  // tela não adivinha o estado do celular do cliente).
+  const applyStatus = useCallback(
+    (payload: CallStatusPayload) => {
+      const current = callRef.current;
+      // Discagem que ainda não sabe o próprio id: guarda para reaplicar quando
+      // o `startCall` responder, em vez de jogar fora (ver call-early-status).
+      if (current && current.direction === "out" && current.callId === null && current.status === "starting") {
+        earlyStatusRef.current.push(payload);
+        console.info("[call] status antes do id da discagem: guardado", {
+          callId: payload.callId,
+          status: payload.status,
+        });
+        return;
+      }
+      if (!current || current.callId !== payload.callId) return;
+      console.info("[call] status", {
+        callId: payload.callId,
+        status: payload.status,
+        endReason: payload.endReason ?? null,
+        remoteRinging: payload.remoteRinging ?? false,
+      });
+      if (current.status === "ended") return;
+      if (payload.status === "accepted") {
+        // Atendeu: o retorno cala NA HORA, antes de qualquer voz.
+        answeredRef.current = true;
+        tonesRef.current?.stop();
+        tonesRef.current?.unwatch();
+        setMicLive(true);
+        setCall((c) => (c && !c.connectedAt ? { ...c, status: "in-call", connectedAt: Date.now() } : c));
+      } else if (payload.status === "ringing") {
+        if (payload.remoteRinging) setCall((c) => (c ? { ...c, remoteRinging: true } : c));
+      } else if (
+        payload.status === "ended" ||
+        payload.status === "rejected" ||
+        payload.status === "missed"
+      ) {
+        // `ended` = o outro lado desligou depois de atender. Sem tratar isto, a
+        // tela continuava contando minutos de uma chamada que já acabou.
+        finishWithReason(payload.endReason ?? fallbackReason(payload.status));
+      }
+    },
+    [finishWithReason, setMicLive],
+  );
+  const applyStatusRef = useRef(applyStatus);
+  applyStatusRef.current = applyStatus;
+
   const startOutbound = useCallback(
     ({ conversationId, title }: { conversationId: string; title: string }) => {
       if (callRef.current && callRef.current.status !== "ended") return; // uma chamada por vez
       if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
       remoteSoundRef.current = false;
       answeredRef.current = false;
-      setCall({
+      earlyStatusRef.current.clear();
+      const dialing: ActiveCall = {
         conversationId,
         callId: null,
         title,
@@ -284,7 +335,11 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         ringingSince: null,
         remoteRinging: false,
         endReason: null,
-      });
+      };
+      // O ref já sabe que há discagem, para o status que chegar antes do
+      // próximo render também ser guardado.
+      callRef.current = dialing;
+      setCall(dialing);
       void (async () => {
         let callId: string;
         try {
@@ -307,8 +362,21 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
           void callsApi.end(conversationId, callId).catch(() => undefined);
           return;
         }
-        setCall((c) => (c ? { ...c, callId, status: "ringing", ringingSince: Date.now() } : null));
+        const ringingSince = Date.now();
+        setCall((c) => (c ? { ...c, callId, status: "ringing", ringingSince } : null));
+        // O ref acompanha já, sem esperar o próximo render: os status guardados
+        // abaixo (e os que chegarem agora pelo socket) se comparam com ele.
+        if (callRef.current) callRef.current = { ...callRef.current, callId, status: "ringing", ringingSince };
         console.info("[call] discada", { callId });
+        // O que o provedor mandou ANTES de o id chegar (o "tocando" quase
+        // sempre; às vezes a recusa inteira) é reaplicado agora, na ordem.
+        const early = earlyStatusRef.current.take(callId);
+        let endedEarly = false;
+        for (const payload of early) {
+          applyStatusRef.current(payload);
+          if (isTerminalCallStatus(payload.status)) endedEarly = true;
+        }
+        if (endedEarly) return;
         // Retorno local até o cliente atender (ou até o provedor mandar som).
         if (!answeredRef.current) tones().startRingback();
         await establishWebRtc(conversationId, callId, true);
@@ -364,44 +432,14 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     setMuted(next);
   }, [muted]);
 
-  // O outro lado atendeu / desligou: só chega por este evento (a nossa tela não
-  // adivinha o estado do celular do cliente).
   useEffect(() => {
     if (!socket) return;
-    const onStatus = (payload: CallStatusPayload) => {
-      const current = callRef.current;
-      if (!current || current.callId !== payload.callId) return;
-      console.info("[call] status", {
-        callId: payload.callId,
-        status: payload.status,
-        endReason: payload.endReason ?? null,
-        remoteRinging: payload.remoteRinging ?? false,
-      });
-      if (current.status === "ended") return;
-      if (payload.status === "accepted") {
-        // Atendeu: o retorno cala NA HORA, antes de qualquer voz.
-        answeredRef.current = true;
-        tonesRef.current?.stop();
-        tonesRef.current?.unwatch();
-        setMicLive(true);
-        setCall((c) => (c && !c.connectedAt ? { ...c, status: "in-call", connectedAt: Date.now() } : c));
-      } else if (payload.status === "ringing") {
-        if (payload.remoteRinging) setCall((c) => (c ? { ...c, remoteRinging: true } : c));
-      } else if (
-        payload.status === "ended" ||
-        payload.status === "rejected" ||
-        payload.status === "missed"
-      ) {
-        // `ended` = o outro lado desligou depois de atender. Sem tratar isto, a
-        // tela continuava contando minutos de uma chamada que já acabou.
-        finishWithReason(payload.endReason ?? fallbackReason(payload.status));
-      }
-    };
+    const onStatus = (payload: CallStatusPayload) => applyStatusRef.current(payload);
     socket.on(RealtimeEvents.CallStatus, onStatus);
     return () => {
       socket.off(RealtimeEvents.CallStatus, onStatus);
     };
-  }, [socket, finishWithReason, setMicLive]);
+  }, [socket]);
 
   // Segurança: solta o microfone e cala os tons se o componente sair de cena.
   useEffect(
