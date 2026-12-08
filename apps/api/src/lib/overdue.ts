@@ -1,8 +1,8 @@
 import { Prisma, type PrismaClient } from "@azvchat/database";
 import type { AttendanceSettings, BusinessCalendar } from "@azvchat/shared";
 import {
-  computeOverdue,
   selectOverdue,
+  summarizeOverdue,
   type OverdueResult,
   type WaitingConversation,
 } from "../modules/dashboard/metrics.js";
@@ -84,7 +84,7 @@ export async function scanOverdueConversations(
   );
   const atrasadas = selectOverdue(waiting, settings, now);
   return {
-    ...computeOverdue(waiting, settings, now),
+    ...summarizeOverdue(atrasadas),
     ids: atrasadas.map((row) => row.conversationId),
   };
 }

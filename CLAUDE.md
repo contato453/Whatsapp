@@ -1998,6 +1998,17 @@ nível?" por igualdade é um lugar onde o papel novo perde acesso em silêncio (
   chama, senão o card e a lista dele divergiriam; (4) o painel do relatório pede
   `excludeInternal=true` porque a célula já não conta o interno. Nada disso é chave de
   permissão nem recorte de visibilidade.
+- **A CONTA DO ATRASO PERCORRE DIA A DIA, E CONVERTER FUSO DENTRO DO LAÇO É CARO.**
+  `businessMinutesBetween` soma o expediente de cada conversa esperando, dia por dia desde a
+  última mensagem do cliente, e o card faz isso para TODA conversa não resolvida parada há
+  mais que o limite (em dezembro de 2026, 1.200 conversas, muitas paradas há meses). Cada
+  conversão de fuso criava um `Intl.DateTimeFormat` novo, seis por dia percorrido, e o
+  `/dashboard/stats` passou de 7 segundos em produção, com a tela inteira cinza esperando —
+  mesmo com o card "Em configuração" na tela, porque a API continua calculando. Hoje o
+  formatador é um por fuso (`zoneFormatter`) e a hora de parede de cada dia é guardada
+  (`zonedTimeToUtc`, com teto), e `scanOverdueConversations` calcula a lista UMA vez
+  (`summarizeOverdue`). `test/dashboard-metrics-perf.test.ts` fica vermelho se voltar a
+  nascer formatador dentro do laço.
 - **A régua do atraso é UMA SÓ, em `apps/api/src/lib/overdue.ts`.** O card
   "Atrasados agora" mostra o número e `GET /conversations?overdue=true` mostra quais
   são — as duas pontas saem da mesma função, e o card é um link para ela. Duas contas

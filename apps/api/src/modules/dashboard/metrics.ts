@@ -38,25 +38,47 @@ export interface CivilDate {
 /** Fuso guardado no banco pode ter ficado inválido; o padrão evita quebrar a tela. */
 export function safeTimeZone(timezone: string): string {
   try {
-    new Intl.DateTimeFormat("pt-BR", { timeZone: timezone }).format(new Date());
+    zoneFormatter(timezone);
     return timezone;
   } catch {
     return DEFAULT_TIMEZONE;
   }
 }
 
+/**
+ * Um formatador por fuso, criado uma vez e reaproveitado.
+ *
+ * Construir um `Intl.DateTimeFormat` custa dezenas de microssegundos, e a
+ * conta do atraso converte fuso seis vezes por dia percorrido, em cada
+ * conversa esperando. Criando o formatador a cada conversão, 1.200 conversas
+ * paradas há meses levavam o `/dashboard/stats` a mais de 7 segundos em
+ * produção (dezembro de 2026) — a tela inteira esperando por um card. O
+ * formatador não guarda estado entre chamadas, então reaproveitá-lo não muda
+ * resultado nenhum. Fuso inválido lança na criação e não entra no cache.
+ */
+const ZONE_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
+function zoneFormatter(timeZone: string): Intl.DateTimeFormat {
+  let formatter = ZONE_FORMATTERS.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    ZONE_FORMATTERS.set(timeZone, formatter);
+  }
+  return formatter;
+}
+
 /** Quantos milissegundos o fuso está à frente do UTC no instante dado. */
 function timeZoneOffsetMs(timeZone: string, date: Date): number {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  }).formatToParts(date);
+  const parts = zoneFormatter(timeZone).formatToParts(date);
   const values: Record<string, string> = {};
   for (const part of parts) {
     if (part.type !== "literal") values[part.type] = part.value;
@@ -94,6 +116,35 @@ export function civilDateIn(timeZone: string, date: Date): CivilDate {
  * ninguém confere.
  */
 export function zonedTimeToUtc(
+  timeZone: string,
+  date: CivilDate,
+  hour: number,
+  minute: number,
+): Date {
+  const key = `${timeZone}|${date.year}-${date.month}-${date.day}|${hour}:${minute}`;
+  const cached = ZONED_INSTANTS.get(key);
+  if (cached !== undefined) return new Date(cached);
+  const instant = computeZonedTimeToUtc(timeZone, date, hour, minute);
+  if (ZONED_INSTANTS.size >= MAX_ZONED_INSTANTS) ZONED_INSTANTS.clear();
+  ZONED_INSTANTS.set(key, instant.getTime());
+  return instant;
+}
+
+/**
+ * Hora de parede → instante, já calculados.
+ *
+ * A conta do atraso percorre dia a dia a espera de CADA conversa, e as
+ * conversas paradas compartilham quase todos os dias: são os mesmos ~400
+ * dias, com abertura, fechamento e meia-noite, repetidos em mil conversas.
+ * Mesmo com o formatador reaproveitado, recalcular o fuso de cada um custava
+ * segundos. O resultado só depende da entrada (e das regras do fuso, fixas
+ * no processo), então guardar é seguro; o teto só existe para o mapa não
+ * crescer sem fim num processo que fica meses no ar.
+ */
+const ZONED_INSTANTS = new Map<string, number>();
+const MAX_ZONED_INSTANTS = 20_000;
+
+function computeZonedTimeToUtc(
   timeZone: string,
   date: CivilDate,
   hour: number,
@@ -406,7 +457,17 @@ export function computeOverdue(
   settings: BusinessCalendar & Pick<AttendanceSettings, "responseLimitMinutes">,
   now: Date,
 ): OverdueResult {
-  const atrasadas = selectOverdue(waiting, settings, now);
+  return summarizeOverdue(selectOverdue(waiting, settings, now));
+}
+
+/**
+ * O resumo do card a partir da lista já calculada. Existe para quem precisa
+ * das duas coisas (o card e os ids, como `lib/overdue.ts`) não pagar a conta
+ * do expediente duas vezes por conversa.
+ */
+export function summarizeOverdue(
+  atrasadas: Array<{ conversationId: string; minutes: number }>,
+): OverdueResult {
   const oldest = atrasadas.reduce<number | null>(
     (maior, row) => (maior === null || row.minutes > maior ? row.minutes : maior),
     null,
