@@ -9,6 +9,7 @@ import {
   PlugZap,
   Plus,
   QrCode,
+  RefreshCw,
   Smartphone,
   Trash2,
   Unplug,
@@ -35,7 +36,11 @@ export default function WhatsAppPage() {
   const [newName, setNewName] = useState("");
   const [newDepartmentId, setNewDepartmentId] = useState("");
   const [departments, setDepartments] = useState<DepartmentDto[]>([]);
-  const [qrModal, setQrModal] = useState<{ instanceId: string; qrDataUrl: string | null } | null>(null);
+  const [qrModal, setQrModal] = useState<{
+    instanceId: string;
+    qrDataUrl: string | null;
+    status?: ConnectionStatus;
+  } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   /** Quem pode ser responsável padrão, por número. */
   const [assignees, setAssignees] = useState<Record<string, UserDirectoryDto[]>>({});
@@ -99,6 +104,35 @@ export default function WhatsAppPage() {
     };
   }, [socket]);
 
+  // O QR chega pelo socket, mas não só por ele: aba com o socket caído, ou o
+  // QR saindo antes de o modal abrir, deixavam o modal em "Gerando QR Code..."
+  // até o próximo código (um minuto depois). Enquanto o modal está aberto sem
+  // QR, pergunta à API a cada poucos segundos.
+  const pollingInstanceId = qrModal && !qrModal.qrDataUrl ? qrModal.instanceId : null;
+  useEffect(() => {
+    if (!pollingInstanceId) return;
+    const timer = setInterval(() => {
+      api
+        .get<{ status: ConnectionStatus; qrDataUrl: string | null }>(
+          `/whatsapp-instances/${pollingInstanceId}/qr`,
+        )
+        .then((result) => {
+          if (result.status === "connected") {
+            setQrModal((modal) => (modal?.instanceId === pollingInstanceId ? null : modal));
+            load();
+            return;
+          }
+          setQrModal((modal) =>
+            modal?.instanceId === pollingInstanceId && !modal.qrDataUrl
+              ? { ...modal, qrDataUrl: result.qrDataUrl, status: result.status }
+              : modal,
+          );
+        })
+        .catch(() => undefined);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [pollingInstanceId, load]);
+
   async function createInstance() {
     if (newName.trim().length < 2) return;
     setBusy("create");
@@ -151,7 +185,43 @@ export default function WhatsAppPage() {
       const result = await api.post<{ status: ConnectionStatus; qrDataUrl: string | null }>(
         `/whatsapp-instances/${instance.id}/connect`,
       );
-      setQrModal({ instanceId: instance.id, qrDataUrl: result.qrDataUrl });
+      setQrModal({ instanceId: instance.id, qrDataUrl: result.qrDataUrl, status: result.status });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /**
+   * Apaga a sessão salva do número e pede um QR limpo. É a saída para o
+   * número que fica em "Gerando QR Code..." sem fim: com a credencial salva
+   * inválida, o WhatsApp nunca manda QR, e "Conectar" só repetia a mesma
+   * tentativa. Nunca é oferecido para número conectado — desfaria o pareamento.
+   */
+  async function regenerateQr(instance: InstanceDto) {
+    if (
+      !window.confirm(
+        `Gerar um novo QR Code para "${instance.name}"? A sessão salva deste número será apagada e será preciso escanear o código de novo no celular.`,
+      )
+    )
+      return;
+    setBusy(instance.id);
+    setQrModal({ instanceId: instance.id, qrDataUrl: null });
+    try {
+      await api.post(`/whatsapp-instances/${instance.id}/logout`);
+      const result = await api.post<{ status: ConnectionStatus; qrDataUrl: string | null }>(
+        `/whatsapp-instances/${instance.id}/connect`,
+      );
+      setQrModal((modal) =>
+        modal?.instanceId === instance.id
+          ? { instanceId: instance.id, qrDataUrl: result.qrDataUrl ?? modal.qrDataUrl, status: result.status }
+          : modal,
+      );
+    } catch (err) {
+      setQrModal(null);
+      setNotice({
+        tone: "error",
+        text: err instanceof ApiError ? err.message : "Não foi possível gerar um novo QR Code",
+      });
     } finally {
       setBusy(null);
     }
@@ -499,6 +569,17 @@ export default function WhatsAppPage() {
                         <PlugZap className="h-3.5 w-3.5" /> Conectar
                       </Button>
                     )}
+                    {can("whatsapp_instance.connection") && instance.status !== "connected" && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy === instance.id}
+                        onClick={() => regenerateQr(instance)}
+                        title="Apaga a sessão salva deste número e gera um QR Code novo"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" /> Novo QR Code
+                      </Button>
+                    )}
                     {/* Excluir número é fixo no código: só administrador, sem
                         chave no catálogo. */}
                     {me?.role === "admin" && (
@@ -610,9 +691,35 @@ export default function WhatsAppPage() {
                   <p className="text-xs text-slate-400">Gerando QR Code...</p>
                 </div>
               </div>
-              <p className="flex items-center gap-1.5 text-xs text-slate-400">
-                <Plug className="h-3.5 w-3.5" /> Estabelecendo sessão com o WhatsApp...
-              </p>
+              {qrModal?.status === "error" ? (
+                <p className="max-w-xs text-center text-xs text-red-600">
+                  O WhatsApp recusou a conexão deste número. Gere um novo QR Code; se o erro
+                  continuar, o número pode estar bloqueado pelo WhatsApp.
+                </p>
+              ) : (
+                <p className="flex items-center gap-1.5 text-xs text-slate-400">
+                  <Plug className="h-3.5 w-3.5" /> Estabelecendo sessão com o WhatsApp...
+                </p>
+              )}
+              {qrModal && can("whatsapp_instance.connection") && (() => {
+                const instance = instances?.find((item) => item.id === qrModal.instanceId);
+                if (!instance) return null;
+                return (
+                  <div className="flex max-w-xs flex-col items-center gap-2 text-center">
+                    <p className="text-xs text-slate-500">
+                      O código não aparece? A sessão salva deste número pode estar inválida.
+                    </p>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy === instance.id}
+                      onClick={() => regenerateQr(instance)}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" /> Gerar novo QR Code
+                    </Button>
+                  </div>
+                );
+              })()}
             </>
           )}
         </div>
