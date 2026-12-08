@@ -170,4 +170,47 @@ describe("AstraCalls — progresso da ligação de saída", () => {
       externalChatId: "5511999990000@s.whatsapp.net",
     });
   });
+  // Caso de 08/12/2026: discar de uma conversa que mora em outro endereço
+  // (o `@lid` do cliente, ou o telefone sem o nono dígito) abria uma conversa
+  // NOVA com o telefone cru, porque o registro da ligação seguia o `peer` que o
+  // AstraCalls devolve. A ligação que NÓS discamos pertence à conversa de onde
+  // saiu, seja qual for o endereço que o evento traz.
+  it("ligação discada de uma conversa fica nela, mesmo com o peer em outro endereço", async () => {
+    const { provider, events, sse } = await setup();
+    await provider.startCall("inst-1", "5521984639889", { externalChatId: "98765432109876@lid" });
+    sse({ type: "call-status", id: "C1", status: "ringing", peer: "5521984639889@s.whatsapp.net" });
+    sse({ type: "call-status", id: "C1", status: "connected", peer: "98765432109876@lid" });
+    (provider as unknown as Internals).handleSseEvent({
+      type: "call-ended",
+      sessionId: "sid-1",
+      id: "C1",
+      reason: "user_ended",
+    });
+    expect(events.map((e) => e.externalChatId)).toEqual([
+      "98765432109876@lid",
+      "98765432109876@lid",
+      "98765432109876@lid",
+    ]);
+    expect(events.at(-1)).toMatchObject({ status: "ended", direction: "outbound" });
+    expect(events[0]?.fromPhone).toBe("5521984639889");
+  });
+
+  it("o tocando que chega antes do discar responder também vai para a conversa de origem", async () => {
+    let release: (v: { callId: string }) => void = () => undefined;
+    let called: () => void = () => undefined;
+    const reachedClient = new Promise<void>((resolve) => (called = resolve));
+    const { provider, events, sse } = await setup(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+          called();
+        }),
+    );
+    const dialing = provider.startCall("inst-1", "5521984639889", { externalChatId: "98765432109876@lid" });
+    await reachedClient;
+    sse({ type: "call-status", id: "C1", status: "ringing", peer: "5521984639889@s.whatsapp.net" });
+    release({ callId: "C1" });
+    await dialing;
+    expect(events[0]).toMatchObject({ status: "ringing", externalChatId: "98765432109876@lid" });
+  });
 });

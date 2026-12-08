@@ -120,6 +120,18 @@ export class AstraCallsProvider implements WhatsAppProvider {
    * entrava no registro. Guardado aqui até o `startCall` confirmar o id.
    */
   private readonly pendingCallStatus = new Map<string, AstraSseEvent>();
+
+  /**
+   * Conversa de onde partiu cada chamada que NÓS discamos (callId → chat e
+   * telefone discado). A ligação de saída pertence à conversa em que a pessoa
+   * clicou, e não ao endereço que o AstraCalls devolve no `peer`: o WhatsApp
+   * endereça o mesmo cliente ora pelo telefone, ora pelo `@lid`, e o telefone
+   * discado pode nem ter o formato do chat. Seguir o `peer` abria uma conversa
+   * NOVA com o número cru a cada ligação (relato de 08/12/2026), e um fim que
+   * chegasse com o outro endereço ainda caía numa terceira conversa. Apagado
+   * no `call-ended`, junto do `outboundCallIds`.
+   */
+  private readonly outboundCallOrigin = new Map<string, { externalChatId: string; phone: string }>();
   /**
    * Sincronização de grupos em andamento (e pedido de reforço) por instância.
    * O Baileys manda os grupos sozinho; o AstraCalls não, e sem isto nenhum
@@ -367,7 +379,7 @@ export class AstraCallsProvider implements WhatsAppProvider {
   async startCall(
     instanceId: string,
     phone: string,
-    opts?: { video?: boolean },
+    opts?: { video?: boolean; externalChatId?: string },
   ): Promise<{ callId: string }> {
     const sid = await this.requireSid(instanceId);
     let call: { callId: string | null };
@@ -395,6 +407,12 @@ export class AstraCallsProvider implements WhatsAppProvider {
     }
     if (!call.callId) throw new CallStartError("failed");
     this.outboundCallIds.add(call.callId);
+    if (opts?.externalChatId) {
+      this.outboundCallOrigin.set(call.callId, {
+        externalChatId: normalizeJid(opts.externalChatId),
+        phone: phone.replace(/\D/g, ""),
+      });
+    }
     this.logger.info({ instanceId, event: "call_progress", callId: call.callId, step: "dialed" });
     const early = this.pendingCallStatus.get(call.callId);
     if (early) {
@@ -912,6 +930,7 @@ export class AstraCallsProvider implements WhatsAppProvider {
           const status = accepted ? "ended" : reason === "rejected" ? "rejected" : "missed";
           this.emitCall(event, status, { endReason: reason });
           this.outboundCallIds.delete(callId);
+          this.outboundCallOrigin.delete(callId);
           this.endedByUs.delete(callId);
           this.pendingCallStatus.delete(callId);
           return;
@@ -1027,6 +1046,13 @@ export class AstraCallsProvider implements WhatsAppProvider {
       asString(event.peerPhone) ??
       phoneFromJid(externalChatId);
     let isVideo = asBool(event.video);
+
+    // Chamada que discamos a partir de uma conversa: ela vence o `peer`.
+    const origin = callId ? this.outboundCallOrigin.get(callId) : undefined;
+    if (origin) {
+      externalChatId = origin.externalChatId;
+      fromPhone = origin.phone || fromPhone;
+    }
 
     // O evento não trouxe o peer (típico do call-ended): reusa a identidade
     // aprendida no início da chamada, para todos os eventos caírem no MESMO

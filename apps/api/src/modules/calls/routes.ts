@@ -41,7 +41,11 @@ function toList(value: unknown): string[] {
 // Métodos de chamada vivem FORA da interface WhatsAppProvider (o Baileys não os
 // tem). Alcançamos por narrowing, como o webhook faz com handleWebhook.
 interface CallCapableProvider {
-  startCall?(instanceId: string, phone: string, opts?: { video?: boolean }): Promise<{ callId: string }>;
+  startCall?(
+    instanceId: string,
+    phone: string,
+    opts?: { video?: boolean; externalChatId?: string },
+  ): Promise<{ callId: string }>;
   acceptCall?(instanceId: string, callId: string): Promise<void>;
   rejectCall?(instanceId: string, callId: string): Promise<void>;
   endCall?(instanceId: string, callId: string): Promise<void>;
@@ -142,8 +146,12 @@ export async function callRoutes(app: FastifyInstance, deps: AppDeps): Promise<v
     }
     let callId: string;
     try {
+      // A conversa vai junto: o registro da ligação fica nela, e não numa
+      // conversa nova aberta pelo endereço que o provedor devolver (o mesmo
+      // cliente chega ora pelo telefone, ora pelo `@lid`).
       ({ callId } = await callProvider().startCall(conversation.whatsappInstanceId, phone, {
         video: body.video,
+        externalChatId: conversation.externalChatId,
       }));
     } catch (err) {
       // O provedor já traduziu a recusa num motivo e registrou o detalhe
