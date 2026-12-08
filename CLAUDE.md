@@ -4794,3 +4794,15 @@ o status que chega enquanto a discagem de saída não tem id fica em `EarlyCallS
 (`apps/web/src/lib/call-early-status.ts`, teto de 20) e é reaplicado na ordem assim que o
 `startCall` devolve o id; um fim reaplicado encerra ali, sem tom nem WebRTC. O `callRef` passa
 a ser atualizado na hora (não só no render) na discagem, para nenhum evento cair no vão.
+
+**A ligação DISCADA fica na conversa de onde saiu (corrigido em 08/12/2026).** O registro
+da ligação era gravado na conversa achada pelo `peer` do evento do AstraCalls, e o
+`peer` não é o endereço do chat: o mesmo cliente vem ora pelo telefone, ora pelo `@lid`.
+Discar da conversa "Kamille" (que mora no `@lid`) abria uma conversa NOVA com o número
+cru, "Chamada de voz realizada (chamando)", sem responsável — e um fim com o outro
+endereço podia cair numa terceira. Agora `POST /conversations/:id/calls` passa o
+`externalChatId` da conversa ao `startCall`, e o provider (`outboundCallOrigin`) usa
+ESSE endereço em todo evento daquela chamada, apagando-o no `call-ended`. Só vale para
+a chamada de SAÍDA: a recebida continua seguindo o `peer`, porque ali não há conversa de
+origem. As conversas duplicadas criadas antes da correção ficam como estão (fundir
+conversa mexe em nota, etiqueta e CRM); arquive-as.
