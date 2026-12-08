@@ -988,6 +988,18 @@ Controllers, services, banco e frontend consomem **só** a interface `WhatsAppPr
   `group:participants` para o grupo novo ou cujo total mudou, e a conversa aberta
   recarrega sozinha. Limitação herdada: quem SAIU do grupo continua na lista, porque o
   `syncGroups` nunca removeu participante.
+- **NÚMERO EM "GERANDO QR CODE..." SEM FIM: BOTÃO "NOVO QR CODE" NA TELA DE CONEXÕES.**
+  "Conectar" reaproveita a sessão que o número já tem no AstraCalls (o `sid` guardado no
+  mapeamento) e só pede o pareamento dela. Quando essa sessão ficou inválida (aparelho
+  removido de *Dispositivos conectados*, chip trocado, sessão apagada lá), o QR nunca
+  chega e o modal fica girando, e repetir "Conectar" repete a mesma tentativa. "Novo QR
+  Code" chama `/logout` e depois `/connect`: o logout APAGA a sessão no AstraCalls e
+  desfaz o mapeamento, e o connect cria uma sessão nova e pede um QR limpo. Nunca é
+  oferecido a número conectado (desfaria o pareamento) e pede confirmação. O modal
+  também consulta `GET /whatsapp-instances/:id/qr` a cada 3 s enquanto não tem código,
+  em vez de depender só do evento `instance:qr` — aba com o socket caído, ou o QR saindo
+  antes de o modal abrir, deixava o modal girando até o próximo código. Mesmo botão e
+  mesma tela do Comercial (lá o caso foi a credencial do Baileys).
 - `apps/api/src/services/instance-manager.ts` orquestra provider ⇄ banco ⇄ socket
   (registro de instância, sync de chats/grupos/contatos, fotos, reconexão com backoff,
   `resumeSessions` no boot).
