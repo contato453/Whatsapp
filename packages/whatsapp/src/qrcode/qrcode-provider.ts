@@ -31,7 +31,12 @@ import type {
   SendTextOptions,
 } from "@azvchat/shared";
 import { detectAudioContainer, resolveAudioDeclaration } from "../audio/container.js";
-import type { MessageTarget, WhatsAppProvider, WhatsAppProviderEvents } from "../provider.js";
+import type {
+  MessageTarget,
+  WhatsAppNumberCheck,
+  WhatsAppProvider,
+  WhatsAppProviderEvents,
+} from "../provider.js";
 import type { ProtocolAction } from "./normalize.js";
 import { extractMessageSecret, extractSecretEncryptedEdit } from "./message-secret.js";
 import {
@@ -803,6 +808,17 @@ export class QrCodeWhatsAppProvider implements WhatsAppProvider {
 
   getPhoneNumber(instanceId: string): string | null {
     return this.sessions.get(instanceId)?.phoneNumber ?? null;
+  }
+
+  async checkNumber(instanceId: string, jid: string): Promise<WhatsAppNumberCheck> {
+    const socket = this.requireSocket(instanceId);
+    // O Baileys pergunta ao servidor (`onWhatsApp`) e devolve o JID real.
+    // Sem o log do telefone: existência basta para saber se a chamada andou.
+    const results = await socket.onWhatsApp(jid);
+    const hit = results?.find((item) => item.exists);
+    this.logger.info({ instanceId, event: "number_checked", exists: Boolean(hit) });
+    if (!hit) return { exists: false, jid: null };
+    return { exists: true, jid: hit.jid };
   }
 
   private requireSocket(instanceId: string): WASocket {

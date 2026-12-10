@@ -40,6 +40,46 @@ export function normalizeJid(jid: string): string {
   return clean;
 }
 
+/**
+ * A checagem de "tem WhatsApp?" não tem um envelope único no AstraCalls:
+ * já vimos objeto, lista e objeto embrulhado em `results`/`data`. Formato
+ * que não diz sim nem não é erro — tratar como "não tem" faria a equipe
+ * desistir de um número que só veio numa chave nova.
+ */
+export class AstraNumberCheckError extends Error {
+  constructor() {
+    super("resposta de checagem de número sem o formato esperado");
+    this.name = "AstraNumberCheckError";
+  }
+}
+
+export function interpretAstraNumberCheck(raw: unknown): { exists: boolean; jid: string | null } {
+  const item = pickCheckRecord(raw);
+  if (!item) throw new AstraNumberCheckError();
+  const exists = item.exists === true || item.onWhatsApp === true;
+  const explicitNo = item.exists === false || item.onWhatsApp === false;
+  if (!exists && !explicitNo) throw new AstraNumberCheckError();
+  if (!exists) return { exists: false, jid: null };
+  const jid = asString(item.jid);
+  if (!jid) throw new AstraNumberCheckError();
+  return { exists: true, jid: normalizeJid(jid) };
+}
+
+function pickCheckRecord(raw: unknown): Record<string, unknown> | null {
+  if (Array.isArray(raw)) {
+    const records = raw
+      .map(asRecord)
+      .filter((item): item is Record<string, unknown> => item !== null);
+    return records.find((item) => item.exists === true || item.onWhatsApp === true) ?? records[0] ?? null;
+  }
+  const record = asRecord(raw);
+  if (!record) return null;
+  if ("exists" in record || "onWhatsApp" in record || "jid" in record) return record;
+  if (Array.isArray(record.results)) return pickCheckRecord(record.results);
+  if (record.data !== undefined) return pickCheckRecord(record.data);
+  return null;
+}
+
 export function chatTypeFromJid(jid: string): ConversationType {
   return jid.includes("@g.us") ? "group" : "individual";
 }

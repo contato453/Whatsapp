@@ -17,6 +17,7 @@ import { callEndReasonFromProvider, type CallEndReason } from "@azvchat/shared";
 import { CallStartError } from "../call-errors.js";
 import type {
   MessageTarget,
+  WhatsAppNumberCheck,
   WhatsAppProvider,
   WhatsAppProviderEvents,
 } from "../provider.js";
@@ -31,6 +32,7 @@ import {
   astraTimestampToDate,
   extractEditedText,
   messageTypeFromAstra,
+  interpretAstraNumberCheck,
   normalizeJid,
   parseInboundMessage,
   phoneFromJid,
@@ -344,6 +346,18 @@ export class AstraCallsProvider implements WhatsAppProvider {
 
   getPhoneNumber(instanceId: string): string | null {
     return this.getOrCreateState(instanceId).phoneNumber;
+  }
+
+  async checkNumber(instanceId: string, jid: string): Promise<WhatsAppNumberCheck> {
+    const sid = await this.requireSid(instanceId);
+    // O endpoint espera o telefone, não o JID. `@lid` não tem dígito de
+    // telefone — aí vai o que chegou, e a interpretação recusa formato torto
+    // em vez de inventar um "não tem WhatsApp".
+    const phone = phoneFromJid(jid) ?? jid.replace(/\D/g, "");
+    const raw = await this.client.checkOnWhatsApp(sid, phone);
+    const checked = interpretAstraNumberCheck(raw);
+    this.logger.info({ instanceId, event: "number_checked", exists: checked.exists });
+    return checked;
   }
 
   async getProfilePicture(

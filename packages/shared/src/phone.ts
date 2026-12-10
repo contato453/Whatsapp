@@ -89,6 +89,23 @@ export function normalizeBrazilPhone(raw: string | null | undefined): Normalized
 }
 
 /**
+ * Máscara do telefone nacional enquanto a pessoa digita, com o +55 fora do
+ * campo. Até 10 dígitos é fixo `(21) 3333-4444`; o 11º vira celular
+ * `(21) 99999-0000`. O DDD 55 (Rio Grande do Sul) não é país — o prefixo
+ * internacional fica em outro lugar, senão "55" no começo sumiria.
+ */
+export function maskBrazilNationalPhone(raw: string): string {
+  const digits = raw.replace(/\D/g, "").slice(0, 11);
+  if (digits.length === 0) return "";
+  const ddd = digits.slice(0, 2);
+  const rest = digits.slice(2);
+  if (digits.length <= 2) return `(${ddd}`;
+  if (digits.length <= 6) return `(${ddd}) ${rest}`;
+  if (digits.length <= 10) return `(${ddd}) ${rest.slice(0, 4)}-${rest.slice(4)}`;
+  return `(${ddd}) ${rest.slice(0, 5)}-${rest.slice(5)}`;
+}
+
+/**
  * O MESMO celular brasileiro escrito das duas formas que o WhatsApp usa: com e
  * sem o nono dígito ("5531999998888" e "553199998888").
  *

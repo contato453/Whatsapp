@@ -532,6 +532,25 @@ GET    /integrations/azevedo-os/request-link-types
        (agent+; tipos de link de solicitação para o menu de variáveis da
         resposta rápida — só tipo e rótulo, sem URL nem empresa. Mesmo
         contrato da de facetas: `types: null` + `unavailable`)
+GET    /conversations/start-options
+       (qualquer papel; números, departamentos e responsáveis para o modal
+        "Nova conversa". Responsável de fora só vem com `conversation.transfer_user`)
+POST   /conversations/start/check        { phone, instanceId }
+       (confere no WhatsApp se o número existe — `provider.checkNumber`,
+        Baileys `onWhatsApp` ou o equivalente no AstraCalls. Não cria conversa.
+        Teto por usuário em `CONVERSATION_NUMBER_CHECK_LIMIT_PER_HOUR`, padrão 60)
+POST   /conversations/start
+       { phone, instanceId, name?, saveName?, departmentId?, assigneeId? }
+       (inicia conversa com um número que ainda não escreveu. Qualquer papel.
+        Normaliza com `normalizeBrazilPhone`, exige número conectado que não
+        seja backup, confere o WhatsApp e usa o JID devolvido. Conversa que já
+        existe e a pessoa vê volta `created: false` sem trocar responsável;
+        a que ela não vê responde 409 `conversation_taken` só com o nome de
+        quem atende. Conversa nova grava departamento, responsável, apelido
+        (`customTitle`, se `saveName`) e audita `conversation.started`. Teto
+        `CONVERSATION_START_LIMIT_PER_HOUR` (padrão 20) só conta conversa
+        nova. A primeira mensagem NÃO sai aqui: a tela chama
+        `POST /conversations/:id/messages` em seguida)
 POST   /conversations/:id/archive         POST /conversations/:id/unarchive
        (papel mínimo agent, o mesmo de status/atribuição; audita e emite
         conversation:updated — não há contador de conversa para zerar, a
@@ -1000,6 +1019,13 @@ Controllers, services, banco e frontend consomem **só** a interface `WhatsAppPr
   em vez de depender só do evento `instance:qr` — aba com o socket caído, ou o QR saindo
   antes de o modal abrir, deixava o modal girando até o próximo código. Mesmo botão e
   mesma tela do Comercial (lá o caso foi a credencial do Baileys).
+- **`checkNumber` na interface `WhatsAppProvider`.** Pergunta se o JID tem
+  conta no WhatsApp e devolve o endereço real (conta antiga pode vir sem o
+  nono dígito). No Baileys é `sock.onWhatsApp`; no AstraCalls é
+  `POST /api/sessions/:sid/contacts/check`, interpretado por
+  `interpretAstraNumberCheck` — formato que não diz sim nem não é erro, e
+  não vira "não tem WhatsApp". Quem chama é `POST /conversations/start`. Nada
+  fora de `packages/whatsapp` importa Baileys para isso.
 - `apps/api/src/services/instance-manager.ts` orquestra provider ⇄ banco ⇄ socket
   (registro de instância, sync de chats/grupos/contatos, fotos, reconexão com backoff,
   `resumeSessions` no boot).
@@ -1057,6 +1083,16 @@ análise, Análises, Avaliações, Por atendente, Por departamento e Configuraç
 estão para não quebrar favoritos nem os links dos cards do dashboard. Nos textos da
 interface, a tela se chama "Conversas" (ou "lista de conversas"); "Inbox" segue sendo o
 nome técnico no código e neste documento.
+
+- **Novo contato**, no menu, entre Conversas e Ligações. Não é rota: o item
+  verde (`bg-brand-600`, para contrastar com os demais no fundo escuro) abre
+  o modal "Nova conversa" (`components/inbox/new-contact-modal.tsx`). Todos
+  os perfis usam. Número brasileiro com máscara, nome opcional gravado em
+  `customTitle` quando a caixa "Salvar este nome no contato" está marcada,
+  número de envio, departamento, responsável (padrão: quem está criando; sem
+  `conversation.transfer_user` só "Eu") e primeira mensagem obrigatória. Se a
+  conversa já existe, a tela abre a existente e deixa o texto no rascunho do
+  composer, em vez de mandar sozinha no meio de um atendimento.
 
 - **Cor de marca: tokens `brand-*`, fonte única em `src/lib/brand.ts`** (`BRAND_COLORS`,
   `BRAND_NAVY`), de onde o `tailwind.config.ts` monta as classes `*-brand-*`. O verde é
