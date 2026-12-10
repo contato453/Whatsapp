@@ -264,11 +264,16 @@ export class AstraCallsClient {
   }
 
   /**
-   * IsOnWhatsApp do whatsmeow. `phone` é só dígito, com DDI. A resposta não
-   * tem contrato único — quem interpreta é `interpretAstraNumberCheck`.
+   * IsOnWhatsApp do whatsmeow. É GET com `?phone=`, desde 02/07/2026
+   * (`cmd/server/contacts.go`). POST nesse caminho responde 405: o
+   * ServeMux do Go só registra o GET. `phone` é só dígito, com DDI.
    */
   checkOnWhatsApp(sid: string, phone: string): Promise<unknown> {
-    return this.request<unknown>("POST", `/api/sessions/${sid}/contacts/check`, { phone });
+    const query = new URLSearchParams({ phone });
+    return this.request<unknown>(
+      "GET",
+      `/api/sessions/${sid}/contacts/check?${query.toString()}`,
+    );
   }
 
   getContactPicture(sid: string, jid: string, preview = false): Promise<{ url?: string }> {

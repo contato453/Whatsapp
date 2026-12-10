@@ -113,6 +113,31 @@ export interface WhatsAppNumberCheck {
 }
 
 /**
+ * O conector não tem a rota de conferir o número (404 de caminho
+ * desconhecido ou 405 de método). Não é falha de rede nem de sessão:
+ * quem chama pode seguir com o JID digitado.
+ */
+export class NumberCheckUnavailableError extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super("checagem de número indisponível neste conector");
+    this.name = "NumberCheckUnavailableError";
+    this.status = status;
+  }
+}
+
+/**
+ * 405 é método que o servidor não registra. 404 só conta como rota
+ * ausente quando o corpo NÃO é JSON: o AstraCalls responde 404 em JSON
+ * para sessão que não existe, e isso continua sendo erro de verdade.
+ */
+export function numberCheckHttpIsUnavailable(status: number, body: string): boolean {
+  if (status === 405) return true;
+  if (status !== 404) return false;
+  return !body.trim().startsWith("{");
+}
+
+/**
  * Abstração do conector de WhatsApp.
  *
  * REGRA ARQUITETURAL: controllers, services, banco e frontend consomem

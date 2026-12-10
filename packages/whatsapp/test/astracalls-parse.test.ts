@@ -5,6 +5,7 @@ import {
   interpretAstraNumberCheck,
   parseInboundMessage,
 } from "../src/astracalls/parse.js";
+import { numberCheckHttpIsUnavailable } from "../src/provider.js";
 
 describe("extractEditedText — edição do cliente", () => {
   it("pega o texto novo do raw quando o topo vem vazio", () => {
@@ -215,5 +216,29 @@ describe("interpretAstraNumberCheck", () => {
   it("formato desconhecido é erro, não um não-tem-WhatsApp inventado", () => {
     expect(() => interpretAstraNumberCheck({ ok: true })).toThrow(AstraNumberCheckError);
     expect(() => interpretAstraNumberCheck({ exists: true })).toThrow(AstraNumberCheckError);
+  });
+
+  it("aceita a resposta do GET /contacts/check (exists + jid, sem lista)", () => {
+    expect(
+      interpretAstraNumberCheck({
+        query: "+5521999990000",
+        exists: true,
+        numberExists: true,
+        jid: "5521999990000@s.whatsapp.net",
+        number: "5521999990000",
+      }),
+    ).toEqual({ exists: true, jid: "5521999990000@s.whatsapp.net" });
+  });
+});
+
+describe("numberCheckHttpIsUnavailable", () => {
+  it("405 e 404 de página ausente são rota indisponível", () => {
+    expect(numberCheckHttpIsUnavailable(405, "")).toBe(true);
+    expect(numberCheckHttpIsUnavailable(404, "404 page not found\n")).toBe(true);
+  });
+
+  it("404 em JSON é erro da API (sessão), não rota ausente", () => {
+    expect(numberCheckHttpIsUnavailable(404, '{"error":"no such session"}')).toBe(false);
+    expect(numberCheckHttpIsUnavailable(500, "boom")).toBe(false);
   });
 });

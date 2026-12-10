@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Conversation, Prisma, User } from "@azvchat/database";
 import { z } from "zod";
 import { normalizeBrazilPhone, phoneFromChatId } from "@azvchat/shared";
+import { NumberCheckUnavailableError, type WhatsAppNumberCheck } from "@azvchat/whatsapp";
 import {
   accessibleDepartmentIds,
   accessibleInstanceIds,
@@ -114,10 +115,23 @@ export function registerConversationStartRoutes(app: FastifyInstance, deps: AppD
     }
   }
 
-  async function checkOnWhatsApp(instanceId: string, jid: string) {
+  async function checkOnWhatsApp(
+    instanceId: string,
+    jid: string,
+  ): Promise<WhatsAppNumberCheck & { unchecked?: boolean; httpStatus?: number }> {
     try {
       return await deps.provider.checkNumber(instanceId, jid);
     } catch (err) {
+      // Rota ausente (imagem antiga, ou POST no lugar do GET) não pode
+      // travar o envio. Rede, sessão e 5xx continuam sendo erro.
+      if (err instanceof NumberCheckUnavailableError) {
+        deps.logger.warn({
+          instanceId,
+          event: "number_check_unavailable",
+          httpStatus: err.status,
+        });
+        return { exists: false, jid: null, unchecked: true, httpStatus: err.status };
+      }
       deps.logger.warn({
         instanceId,
         event: "number_check_failed",
@@ -129,6 +143,23 @@ export function registerConversationStartRoutes(app: FastifyInstance, deps: AppD
         "number_check_failed",
       );
     }
+  }
+
+  function recordUnchecked(
+    request: FastifyRequest,
+    instanceId: string,
+    phone: string,
+    httpStatus: number | undefined,
+  ) {
+    deps.audit.record({
+      organizationId: request.user.organizationId,
+      userId: request.user.sub,
+      action: "conversation.number_unchecked",
+      entityType: "WhatsAppInstance",
+      entityId: instanceId,
+      metadata: { instanceId, phone, httpStatus: httpStatus ?? null },
+      ip: request.ip,
+    });
   }
 
   function normalizeOrThrow(phone: string) {
@@ -243,7 +274,8 @@ export function registerConversationStartRoutes(app: FastifyInstance, deps: AppD
     assertInstanceCanStart(instance, live);
     await assertCheckBudget(request.user.sub);
     const checked = await checkOnWhatsApp(instance.id, normalized.jid);
-    return { hasWhatsApp: checked.exists && Boolean(checked.jid) };
+    if (checked.unchecked) return { hasWhatsApp: null, unchecked: true };
+    return { hasWhatsApp: checked.exists && Boolean(checked.jid), unchecked: false };
   });
 
   app.get("/conversations/start-options", { preHandler: authenticate }, async (request) => {
@@ -319,12 +351,19 @@ export function registerConversationStartRoutes(app: FastifyInstance, deps: AppD
     assertInstanceCanStart(instance, live);
     await assertCheckBudget(request.user.sub);
     const checked = await checkOnWhatsApp(instance.id, normalized.jid);
-    if (!checked.exists || !checked.jid || checked.jid.includes("@g.us")) {
+    const address = checked.unchecked ? normalized.jid : checked.jid;
+    if (!checked.unchecked && (!checked.exists || !address || address.includes("@g.us"))) {
       throw new AppError("Este número não tem WhatsApp.", 422, "number_not_on_whatsapp");
     }
+    if (!address) {
+      throw new AppError("Este número não tem WhatsApp.", 422, "number_not_on_whatsapp");
+    }
+    if (checked.unchecked) {
+      recordUnchecked(request, instance.id, normalized.phone, checked.httpStatus);
+    }
 
-    const phone = phoneFromChatId(checked.jid) ?? normalized.phone;
-    const existing = await findExisting(instance.id, checked.jid, phone);
+    const phone = phoneFromChatId(address) ?? normalized.phone;
+    const existing = await findExisting(instance.id, address, phone);
     if (existing) {
       const opened = await replyExisting(request, existing);
       return reply.status(200).send(opened);
@@ -382,7 +421,7 @@ export function registerConversationStartRoutes(app: FastifyInstance, deps: AppD
     const conversation = await deps.ingest.ensureConversation(
       {
         instanceId: instance.id,
-        externalChatId: checked.jid,
+        externalChatId: address,
         isGroup: false,
         callerName: saveName ? (body.name ?? null) : null,
         callerPhone: phone,

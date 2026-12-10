@@ -684,7 +684,10 @@ export const newContactApi = {
     return api.get<NewContactOptions>(`/conversations/start-options${qs ? `?${qs}` : ""}`);
   },
   check: (phone: string, instanceId: string) =>
-    api.post<{ hasWhatsApp: boolean }>("/conversations/start/check", { phone, instanceId }),
+    api.post<{ hasWhatsApp: boolean | null; unchecked?: boolean }>("/conversations/start/check", {
+      phone,
+      instanceId,
+    }),
   start: (body: {
     phone: string;
     instanceId: string;

@@ -537,8 +537,10 @@ GET    /conversations/start-options
         "Nova conversa". Responsável de fora só vem com `conversation.transfer_user`)
 POST   /conversations/start/check        { phone, instanceId }
        (confere no WhatsApp se o número existe — `provider.checkNumber`,
-        Baileys `onWhatsApp` ou o equivalente no AstraCalls. Não cria conversa.
-        Teto por usuário em `CONVERSATION_NUMBER_CHECK_LIMIT_PER_HOUR`, padrão 60)
+        Baileys `onWhatsApp` ou `GET /contacts/check` no AstraCalls. Se essa
+        rota não existe no conector, responde `unchecked: true` e não bloqueia.
+        Não cria conversa. Teto por usuário em
+        `CONVERSATION_NUMBER_CHECK_LIMIT_PER_HOUR`, padrão 60)
 POST   /conversations/start
        { phone, instanceId, name?, saveName?, departmentId?, assigneeId? }
        (inicia conversa com um número que ainda não escreveu. Qualquer papel.
@@ -1022,10 +1024,13 @@ Controllers, services, banco e frontend consomem **só** a interface `WhatsAppPr
 - **`checkNumber` na interface `WhatsAppProvider`.** Pergunta se o JID tem
   conta no WhatsApp e devolve o endereço real (conta antiga pode vir sem o
   nono dígito). No Baileys é `sock.onWhatsApp`; no AstraCalls é
-  `POST /api/sessions/:sid/contacts/check`, interpretado por
-  `interpretAstraNumberCheck` — formato que não diz sim nem não é erro, e
-  não vira "não tem WhatsApp". Quem chama é `POST /conversations/start`. Nada
-  fora de `packages/whatsapp` importa Baileys para isso.
+  `GET /api/sessions/:sid/contacts/check?phone=` — POST nesse caminho não
+  existe e o ServeMux responde 405. 404 de texto puro ou 405 vira
+  `NumberCheckUnavailableError`: a conversa segue com o JID digitado e a
+  auditoria grava `conversation.number_unchecked`. 404 em JSON (sessão
+  inexistente), rede e 5xx continuam erro. A resposta (`exists`, `jid`) passa
+  por `interpretAstraNumberCheck`. Quem chama é `POST /conversations/start`.
+  Nada fora de `packages/whatsapp` importa Baileys para isso.
 - `apps/api/src/services/instance-manager.ts` orquestra provider ⇄ banco ⇄ socket
   (registro de instância, sync de chats/grupos/contatos, fotos, reconexão com backoff,
   `resumeSessions` no boot).
