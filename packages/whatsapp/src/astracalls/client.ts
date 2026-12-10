@@ -263,6 +263,14 @@ export class AstraCallsClient {
     return this.request<AstraContact[]>("GET", `/api/sessions/${sid}/contacts`);
   }
 
+  /**
+   * IsOnWhatsApp do whatsmeow. `phone` é só dígito, com DDI. A resposta não
+   * tem contrato único — quem interpreta é `interpretAstraNumberCheck`.
+   */
+  checkOnWhatsApp(sid: string, phone: string): Promise<unknown> {
+    return this.request<unknown>("POST", `/api/sessions/${sid}/contacts/check`, { phone });
+  }
+
   getContactPicture(sid: string, jid: string, preview = false): Promise<{ url?: string }> {
     const q = preview ? "?preview=true" : "";
     return this.request<{ url?: string }>(

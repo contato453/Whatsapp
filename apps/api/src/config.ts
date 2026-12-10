@@ -141,6 +141,26 @@ const envSchema = z.object({
   INTEGRATION_TOKEN_RATE_LIMIT_PER_MINUTE: z.coerce.number().min(1).max(100_000).default(60),
 
   /**
+   * Conversas NOVAS iniciadas pela tela "Novo contato", por usuário, na
+   * última hora. Abrir uma conversa que já existe não conta: o freio é
+   * contra chamar desconhecido em volume, que é o que leva o WhatsApp a
+   * bloquear o número. Linha vazia no `.env` usa o padrão.
+   */
+  CONVERSATION_START_LIMIT_PER_HOUR: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z.coerce.number().int().min(1).max(1_000).default(20),
+  ),
+  /**
+   * Conferências "este número tem WhatsApp?" por usuário na última hora,
+   * somando a prévia do modal e a conferência do envio. Sem este teto a
+   * prévia viraria um varredor de números.
+   */
+  CONVERSATION_NUMBER_CHECK_LIMIT_PER_HOUR: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z.coerce.number().int().min(1).max(1_000).default(60),
+  ),
+
+  /**
    * Chave de cifra (32 bytes em hex, `openssl rand -hex 32`) da chave de API
    * dos provedores de IA, que fica cifrada no banco (ver `lib/ai-secrets.ts`).
    * Opcional: sem ela a cifra deriva do JWT_SECRET, e o boot avisa — trocar

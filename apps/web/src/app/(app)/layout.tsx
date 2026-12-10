@@ -16,6 +16,7 @@ import {
   Smartphone,
   Tags,
   Target,
+  UserPlus,
   Users,
   Building2,
   BarChart3,
@@ -46,6 +47,8 @@ import { SessionSchedule } from "@/components/session-schedule";
 import { UnreadTitle } from "@/components/unread-title";
 import { AiBudgetAlert } from "@/components/ai/budget-alert";
 import { Logo, LogoMark } from "@/components/logo";
+import { NewContactModal } from "@/components/inbox/new-contact-modal";
+import { InboxNotice } from "@/components/inbox/inbox-notice";
 
 /**
  * Menu e permissão de tela na mesma tabela. `minRole` espelha exatamente o
@@ -116,15 +119,34 @@ interface NavGroup {
   children: NavLeaf[];
 }
 
-type NavEntry = NavLeaf | NavGroup;
+/**
+ * Não é uma tela: abre o modal de conversa nova. Fica no meio do menu
+ * porque é o que a equipe procura ao lado de Conversas, e não uma rota
+ * — uma URL só para o modal perderia o lugar de onde a pessoa estava.
+ */
+interface NavAction {
+  kind: "action";
+  action: "new-contact";
+  label: string;
+  icon: typeof Inbox;
+}
+
+type NavEntry = NavLeaf | NavGroup | NavAction;
 
 function isNavGroup(item: NavEntry): item is NavGroup {
   return "children" in item;
 }
 
+function isNavAction(item: NavEntry): item is NavAction {
+  return "kind" in item && item.kind === "action";
+}
+
 /** Todas as telas navegáveis, grupo ou não — o que `pathAllowed`/`current` precisam. */
 function flattenNav(nav: NavEntry[]): NavLeaf[] {
-  return nav.flatMap((item) => (isNavGroup(item) ? item.children : [item]));
+  return nav.flatMap((item) => {
+    if (isNavAction(item)) return [];
+    return isNavGroup(item) ? item.children : [item];
+  });
 }
 
 /**
@@ -147,6 +169,10 @@ const NAV: NavEntry[] = [
   // /whatsapp — mudá-las quebraria favoritos e os links dos cards do
   // dashboard sem ganho nenhum.
   { href: "/inbox", label: "Conversas", icon: Inbox, minRole: "agent" },
+  // Todos os perfis iniciam conversa com um número que ainda não escreveu.
+  // Verde de propósito: no meio da barra escura, tem de ser achado sem ler
+  // item por item. Não é rota — o clique abre o modal.
+  { kind: "action", action: "new-contact", label: "Novo contato", icon: UserPlus },
   // Registro de todas as chamadas (com gravação). Aparece por chave: quem não
   // pode ver o registro não vê o menu (esconder e recusar andam juntos).
   { href: "/calls", label: "Ligações", icon: PhoneCall, minRole: "agent", permission: "call.view" },
@@ -345,12 +371,16 @@ function Sidebar({
   can,
   hasFeature,
   qualityEnabled,
+  onNewContact,
+  newContactOpen,
 }: {
   user: UserDto;
   logout: () => void;
   can: (action: PermissionAction) => boolean;
   hasFeature: (feature: keyof OrganizationFeaturesDto) => boolean;
   qualityEnabled: boolean;
+  onNewContact: () => void;
+  newContactOpen: boolean;
 }) {
   const pathname = usePathname();
   // Começa expandida: é o estado de hoje e o que o servidor renderiza. A
@@ -415,6 +445,7 @@ function Sidebar({
   // Grupo sobrevive ao filtro só com os filhos que a sessão enxerga — grupo
   // sem nenhum filho liberado simplesmente some, como qualquer item solto.
   const items = NAV.map((item): NavEntry | null => {
+    if (isNavAction(item)) return item;
     if (isNavGroup(item)) {
       const children = item.children.filter((child) =>
         navAllowed(child, user.role, can, hasFeature, qualityEnabled),
@@ -481,6 +512,37 @@ function Sidebar({
         </div>
         <nav className="flex-1 space-y-0.5 px-2">
           {items.map((item) => {
+            if (isNavAction(item)) {
+              // Fundo brand-600 (6,61:1 com branco), não o verde de estado
+              // nem o 500 da marca: no menu escuro o item precisa parecer um
+              // botão, e o 500 com branco reprova.
+              const button = (
+                <button
+                  type="button"
+                  onClick={onNewContact}
+                  aria-haspopup="dialog"
+                  aria-expanded={newContactOpen}
+                  aria-label={expanded ? undefined : item.label}
+                  className={cn(
+                    "flex w-full items-center gap-2.5 rounded-lg py-2 text-sm font-medium text-white transition-colors",
+                    expanded ? "px-3" : "justify-center px-0",
+                    "bg-brand-600 hover:bg-brand-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-400",
+                    newContactOpen && "ring-2 ring-brand-400",
+                  )}
+                >
+                  <item.icon className="h-4 w-4 shrink-0" />
+                  {expanded && <span className="truncate">{item.label}</span>}
+                </button>
+              );
+              return expanded ? (
+                <div key={item.action}>{button}</div>
+              ) : (
+                <Tooltip key={item.action} label={item.label}>
+                  {button}
+                </Tooltip>
+              );
+            }
+
             if (isNavGroup(item)) {
               const hasActiveChild = item.children.some(
                 (child) => pathname === child.href || pathname.startsWith(`${child.href}/`),
@@ -669,6 +731,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   const { enabled: qualityEnabled, loading: qualityLoading } = useQualityAvailability();
   const router = useRouter();
   const pathname = usePathname();
+  const [newContactOpen, setNewContactOpen] = useState(false);
   // Conversa embutida no painel do card do CRM (`/inbox/<id>?embed=crm`): a
   // página de fora já tem o menu, o som, o aviso de chamada e o de fim de
   // expediente — repetidos aqui dentro tocariam duas vezes. Lido da URL na
@@ -728,6 +791,8 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         can={can}
         hasFeature={hasFeature}
         qualityEnabled={qualityEnabled}
+        newContactOpen={newContactOpen}
+        onNewContact={() => setNewContactOpen(true)}
       />
       <main className="min-w-0 flex-1 overflow-hidden print:overflow-visible">
         {aguardandoQuality ? (
@@ -750,6 +815,8 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       <SessionSchedule />
       {/* Orçamento de IA cruzou um degrau: só o admin recebe. */}
       <AiBudgetAlert />
+      <NewContactModal open={newContactOpen} onClose={() => setNewContactOpen(false)} />
+      <InboxNotice />
     </div>
     </CallProvider>
   );

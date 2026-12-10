@@ -105,6 +105,13 @@ export interface WhatsAppProviderEvents {
   "groups-sync": (event: { instanceId: string; groups: ProviderGroup[] }) => void;
 }
 
+/** Resultado de `checkNumber`: a conta existe, e em qual JID. */
+export interface WhatsAppNumberCheck {
+  exists: boolean;
+  /** JID confirmado pelo WhatsApp. Null quando a conta não existe. */
+  jid: string | null;
+}
+
 /**
  * Abstração do conector de WhatsApp.
  *
@@ -135,6 +142,17 @@ export interface WhatsAppProvider {
 
   /** Número conectado (E.164 sem +) ou null se desconhecido. */
   getPhoneNumber(instanceId: string): string | null;
+
+  /**
+   * Confere se um JID individual tem conta no WhatsApp e devolve o endereço
+   * que o servidor usa de verdade.
+   *
+   * Conta antiga (comum fora de São Paulo) continua endereçada sem o nono
+   * dígito: mandar para o número digitado criaria outra conversa, e número
+   * sem WhatsApp falharia sem uma frase que a equipe entenda. Não envia
+   * mensagem. A instância precisa estar conectada.
+   */
+  checkNumber(instanceId: string, jid: string): Promise<WhatsAppNumberCheck>;
 
   /**
    * Foto de perfil de um contato ou grupo, já baixada como binário.

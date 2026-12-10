@@ -95,6 +95,7 @@ import {
 } from "../../lib/person-profile.js";
 import { conversationAudience, userRoom } from "../../realtime/socket.js";
 import type { AppDeps } from "../../types.js";
+import { registerConversationStartRoutes } from "./start.js";
 import {
   interruptAiSessionForHuman,
   loadLatestSession,
@@ -243,6 +244,9 @@ const listQuerySchema = z.object({
   );
 
 export async function conversationRoutes(app: FastifyInstance, deps: AppDeps): Promise<void> {
+  // Antes das rotas com `:id`: "start" não pode cair no parâmetro.
+  registerConversationStartRoutes(app, deps);
+
   /**
    * Além da organização, respeita as conexões liberadas para o usuário:
    * conversa de um número sem acesso responde 404, como se não existisse.

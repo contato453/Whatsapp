@@ -647,6 +647,54 @@ export const aiApi = {
     api.post<{ session: AiSessionDto | null }>(`/conversations/${conversationId}/ai/resume`).then((data) => data.session),
 };
 
+export interface NewContactInstance {
+  id: string;
+  name: string;
+  phoneNumber: string | null;
+  status: string;
+  isBackup: boolean;
+  departmentId: string | null;
+}
+
+export interface NewContactOptions {
+  instances: NewContactInstance[];
+  departments: Array<{ id: string; name: string }>;
+  canTransfer: boolean;
+  assignees: Array<{ id: string; name: string; role: string; status: string; hasAvatar: boolean }>;
+  me: { id: string; name: string };
+}
+
+export interface NewContactStartResult {
+  conversationId: string;
+  created: boolean;
+  archived: boolean;
+}
+
+/**
+ * Iniciar conversa com um número que ainda não escreveu. A primeira
+ * mensagem, quando a conversa é nova, sai por `messagesApi.send` — a mesma
+ * rota do composer.
+ */
+export const newContactApi = {
+  options: (query: { instanceId?: string; departmentId?: string } = {}) => {
+    const params = new URLSearchParams();
+    if (query.instanceId) params.set("instanceId", query.instanceId);
+    if (query.departmentId) params.set("departmentId", query.departmentId);
+    const qs = params.toString();
+    return api.get<NewContactOptions>(`/conversations/start-options${qs ? `?${qs}` : ""}`);
+  },
+  check: (phone: string, instanceId: string) =>
+    api.post<{ hasWhatsApp: boolean }>("/conversations/start/check", { phone, instanceId }),
+  start: (body: {
+    phone: string;
+    instanceId: string;
+    name?: string;
+    saveName?: boolean;
+    departmentId?: string | null;
+    assigneeId?: string;
+  }) => api.post<NewContactStartResult>("/conversations/start", body),
+};
+
 export const messagesApi = {
   send: (conversationId: string, input: SendMessageInput) =>
     api

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { extractEditedText, parseInboundMessage } from "../src/astracalls/parse.js";
+import {
+  AstraNumberCheckError,
+  extractEditedText,
+  interpretAstraNumberCheck,
+  parseInboundMessage,
+} from "../src/astracalls/parse.js";
 
 describe("extractEditedText — edição do cliente", () => {
   it("pega o texto novo do raw quando o topo vem vazio", () => {
@@ -182,5 +187,33 @@ describe("parseInboundMessage — extração do raw", () => {
     expect(msg?.quotedInfo).toBeNull();
     expect(msg?.pollOptions).toBeUndefined();
     expect(msg?.mediaDurationSeconds).toBeUndefined();
+  });
+});
+
+describe("interpretAstraNumberCheck", () => {
+  it("aceita o objeto direto e normaliza @c.us", () => {
+    expect(
+      interpretAstraNumberCheck({ exists: true, jid: "5521999990000@c.us" }),
+    ).toEqual({ exists: true, jid: "5521999990000@s.whatsapp.net" });
+  });
+
+  it("número sem conta é exists false", () => {
+    expect(interpretAstraNumberCheck({ exists: false })).toEqual({ exists: false, jid: null });
+  });
+
+  it("lê a lista e o envelope results", () => {
+    expect(
+      interpretAstraNumberCheck([{ exists: false }, { exists: true, jid: "5521999990000@s.whatsapp.net" }]),
+    ).toEqual({ exists: true, jid: "5521999990000@s.whatsapp.net" });
+    expect(
+      interpretAstraNumberCheck({
+        results: [{ onWhatsApp: true, jid: "5521999990000@s.whatsapp.net" }],
+      }),
+    ).toEqual({ exists: true, jid: "5521999990000@s.whatsapp.net" });
+  });
+
+  it("formato desconhecido é erro, não um não-tem-WhatsApp inventado", () => {
+    expect(() => interpretAstraNumberCheck({ ok: true })).toThrow(AstraNumberCheckError);
+    expect(() => interpretAstraNumberCheck({ exists: true })).toThrow(AstraNumberCheckError);
   });
 });
