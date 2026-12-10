@@ -3,6 +3,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import jwt from "@fastify/jwt";
 import type { PrismaClient } from "@azvchat/database";
 import { maskBrazilNationalPhone } from "@azvchat/shared";
+import { NumberCheckUnavailableError } from "@azvchat/whatsapp";
 import { registerErrorHandler } from "../src/lib/errors.js";
 import type { AuthTokenPayload } from "../src/lib/auth.js";
 import { clearPermissionCache } from "../src/lib/permissions.js";
@@ -34,7 +35,7 @@ interface World {
   visible: boolean;
   backup: boolean;
   connection: string;
-  check: { exists: boolean; jid: string | null } | "throw";
+  check: { exists: boolean; jid: string | null } | "throw" | "unavailable";
   startedCount: number;
   startLimit: number;
   checkLimit: number;
@@ -159,6 +160,7 @@ async function buildApp(): Promise<FastifyInstance> {
       checkNumber: async (_instanceId: string, jid: string) => {
         checks.push(jid);
         if (world.check === "throw") throw new Error("socket down 5521999990000");
+        if (world.check === "unavailable") throw new NumberCheckUnavailableError(405);
         return world.check;
       },
     },
@@ -285,6 +287,22 @@ describe("POST /conversations/start", () => {
     expect(response.statusCode).toBe(422);
     expect(response.json().error).toBe("number_not_on_whatsapp");
     expect(ensured).toHaveLength(0);
+    await app.close();
+  });
+
+  it("rota de checagem ausente segue com o JID digitado e audita", async () => {
+    world.check = "unavailable";
+    const app = await buildApp();
+    const response = await start(app, baseBody);
+    expect(response.statusCode).toBe(201);
+    expect(response.json().created).toBe(true);
+    expect(ensured[0]).toMatchObject({ externalChatId: "5521999990000@s.whatsapp.net" });
+    const skipped = audits.find((entry) => entry.action === "conversation.number_unchecked");
+    expect(skipped?.metadata).toMatchObject({
+      instanceId: INSTANCE_ID,
+      phone: "5521999990000",
+      httpStatus: 405,
+    });
     await app.close();
   });
 
@@ -470,7 +488,22 @@ describe("POST /conversations/start/check", () => {
       payload: { phone: "21999990000", instanceId: INSTANCE_ID },
     });
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({ hasWhatsApp: true });
+    expect(response.json()).toEqual({ hasWhatsApp: true, unchecked: false });
+    await app.close();
+  });
+
+  it("rota ausente não bloqueia a prévia", async () => {
+    world.check = "unavailable";
+    const app = await buildApp();
+    const response = await app.inject({
+      method: "POST",
+      url: "/conversations/start/check",
+      headers: { authorization: `Bearer ${tokenFor(app)}` },
+      payload: { phone: "21999990000", instanceId: INSTANCE_ID },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ hasWhatsApp: null, unchecked: true });
+    expect(audits.map((entry) => entry.action)).not.toContain("conversation.number_unchecked");
     await app.close();
   });
 

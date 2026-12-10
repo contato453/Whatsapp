@@ -15,11 +15,13 @@ import type {
 } from "@azvchat/shared";
 import { callEndReasonFromProvider, type CallEndReason } from "@azvchat/shared";
 import { CallStartError } from "../call-errors.js";
-import type {
-  MessageTarget,
-  WhatsAppNumberCheck,
-  WhatsAppProvider,
-  WhatsAppProviderEvents,
+import {
+  NumberCheckUnavailableError,
+  numberCheckHttpIsUnavailable,
+  type MessageTarget,
+  type WhatsAppNumberCheck,
+  type WhatsAppProvider,
+  type WhatsAppProviderEvents,
 } from "../provider.js";
 import { AstraCallsClient, AstraCallsHttpError } from "./client.js";
 import { SessionMapping } from "./mapping.js";
@@ -354,7 +356,18 @@ export class AstraCallsProvider implements WhatsAppProvider {
     // telefone — aí vai o que chegou, e a interpretação recusa formato torto
     // em vez de inventar um "não tem WhatsApp".
     const phone = phoneFromJid(jid) ?? jid.replace(/\D/g, "");
-    const raw = await this.client.checkOnWhatsApp(sid, phone);
+    let raw: unknown;
+    try {
+      raw = await this.client.checkOnWhatsApp(sid, phone);
+    } catch (err) {
+      if (
+        err instanceof AstraCallsHttpError &&
+        numberCheckHttpIsUnavailable(err.status, err.body)
+      ) {
+        throw new NumberCheckUnavailableError(err.status);
+      }
+      throw err;
+    }
     const checked = interpretAstraNumberCheck(raw);
     this.logger.info({ instanceId, event: "number_checked", exists: checked.exists });
     return checked;

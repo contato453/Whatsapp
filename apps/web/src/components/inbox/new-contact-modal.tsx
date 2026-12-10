@@ -20,7 +20,7 @@ import { Button, Field, Input, Modal, Textarea } from "@/components/ui";
  * para não entrar no meio de um atendimento sem a pessoa confirmar.
  */
 
-type CheckState = "idle" | "checking" | "yes" | "no" | "error";
+type CheckState = "idle" | "checking" | "yes" | "no" | "unchecked" | "error";
 
 function usableInstance(instance: NewContactOptions["instances"][number]): boolean {
   return instance.status === "connected" && !instance.isBackup;
@@ -135,7 +135,11 @@ export function NewContactModal({ open, onClose }: { open: boolean; onClose: () 
         .check(digits, instanceId)
         .then((data) => {
           if (checkSeq.current !== seq) return;
-          setCheckState(data.hasWhatsApp ? "yes" : "no");
+          if (data.unchecked || data.hasWhatsApp == null) {
+            setCheckState("unchecked");
+          } else {
+            setCheckState(data.hasWhatsApp ? "yes" : "no");
+          }
           setCheckError(null);
         })
         .catch((err: unknown) => {
@@ -260,6 +264,12 @@ export function NewContactModal({ open, onClose }: { open: boolean; onClose: () 
             )}
             {checkState === "no" && (
               <span className="text-red-700">Este número não tem WhatsApp.</span>
+            )}
+            {checkState === "unchecked" && (
+              <span className="text-amber-800">
+                Não foi possível conferir se este número tem WhatsApp neste conector. A mensagem será enviada
+                mesmo assim.
+              </span>
             )}
             {checkState === "error" && checkError && <span className="text-amber-800">{checkError}</span>}
           </span>
