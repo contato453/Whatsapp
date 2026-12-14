@@ -268,6 +268,7 @@ export function parseInboundMessage(
   instanceId: string,
   data: Record<string, unknown>,
   buildDownload: (data: Record<string, unknown>) => (() => Promise<Buffer>) | null,
+  options?: { skipMedia?: boolean },
 ): NormalizedMessage | null {
   const chatRaw = asString(data.chat) ?? asString(data.chatId) ?? asString(data.from);
   const idRaw = asString(data.id) ?? asString(data.messageId);
@@ -307,8 +308,12 @@ export function parseInboundMessage(
   const filename =
     asString(data.filename) ??
     (mediaNode ? asString(mediaNode.fileName) ?? asString(mediaNode.title) : null);
-  const media =
-    download || mimeType || filename
+  // Importação histórica não baixa o arquivo: trinta dias de mídia
+  // encheriam o disco e o AstraCalls. O tipo e a legenda ficam; o arquivo
+  // ausente é o mesmo caso de "mídia indisponível" que a Inbox já desenha.
+  const media = options?.skipMedia
+    ? null
+    : download || mimeType || filename
       ? {
           mimeType: mimeType ?? null,
           filename: filename ?? null,

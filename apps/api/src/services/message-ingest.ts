@@ -2,6 +2,7 @@ import type { Message, PrismaClient, Prisma } from "@azvchat/database";
 import type { NormalizedMessage, QuotedSnapshot } from "@azvchat/shared";
 import {
   EDIT_CONTENT_UNAVAILABLE_METADATA_KEY,
+  HISTORICAL_MESSAGE_METADATA_KEY,
   MEDIA_DOWNLOAD_FAILED_METADATA_KEY,
   MESSAGE_SECRET_METADATA_KEY,
   isEditContentUnavailable,
@@ -141,6 +142,7 @@ export class MessageIngestService {
     const conversation = await this.upsertConversation(message, context.organizationId, {
       adoptPhoneTwin: true,
     });
+    const historical = message.historical === true;
 
     // Conversa sem responsável cai para o responsável padrão — do
     // departamento, ou do número quando não há departamento. Vale tanto na
@@ -157,7 +159,9 @@ export class MessageIngestService {
     // ganharia responsável sozinho na próxima mensagem do cliente — a
     // marcação viraria enfeite e o grupo sumiria da tela dos demais
     // justamente no caso que ela veio resolver.
-    if (!conversation.assignedUserId && !conversation.assignedToAll && !conversation.archivedAt) {
+    // Histórico importado não escolhe dono sozinho: um lote de 30 dias
+    // escreveria atribuição em massa para conversa que ninguém pediu.
+    if (!historical && !conversation.assignedUserId && !conversation.assignedToAll && !conversation.archivedAt) {
       await this.applyDefaultAssignee(conversation, message.instanceId, context.organizationId);
     }
 
@@ -312,6 +316,9 @@ export class MessageIngestService {
     if (message.mediaDurationSeconds) {
       metadata = { ...(metadata ?? {}), durationSeconds: message.mediaDurationSeconds };
     }
+    if (historical) {
+      metadata = { ...(metadata ?? {}), [HISTORICAL_MESSAGE_METADATA_KEY]: true };
+    }
 
     const created = await this.createMessageSafely({
       organizationId: context.organizationId,
@@ -367,7 +374,7 @@ export class MessageIngestService {
         data: {
           lastMessageAt: message.timestamp,
           lastMessagePreview: preview,
-          ...(isInbound && !isArchived
+          ...(isInbound && !isArchived && !historical
             ? {
                 // Não há contador para incrementar: o não lido é POR USUÁRIO e
                 // sai derivado da marca de leitura de cada um
@@ -377,6 +384,8 @@ export class MessageIngestService {
                 // Mensagem do cliente devolve a conversa para a fila: concluída
                 // reabre, e "AG. Cliente" deixa de fazer sentido — a espera
                 // acabou no momento em que ele respondeu.
+                // Histórica não reabre: importar 30 dias não pode devolver
+                // para a fila tudo o que já foi concluído.
                 ...(conversation.status === "resolved" || conversation.status === "waiting_client"
                   ? { status: "open" as const }
                   : {}),

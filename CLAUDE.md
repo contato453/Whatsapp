@@ -1021,6 +1021,20 @@ Controllers, services, banco e frontend consomem **só** a interface `WhatsAppPr
   em vez de depender só do evento `instance:qr` — aba com o socket caído, ou o QR saindo
   antes de o modal abrir, deixava o modal girando até o próximo código. Mesmo botão e
   mesma tela do Comercial (lá o caso foi a credencial do Baileys).
+- **RECEBIMENTO ASTRACALLS NÃO DEPENDE SÓ DO WEBHOOK.** O POST
+  `/integrations/astracalls/webhook` continua sendo o caminho ao vivo, mas ele é
+  registrado no `connect` e some se o segredo não está na URL, se o sid do mapa não
+  bate com a sessão nova do "Novo QR Code", ou se o limite global de 300 req/min do
+  IP do AstraCalls devolve 429 e o circuit breaker daquela sessão abre — o número
+  segue "conectado" (o status vem do SSE) e o envio continua, porque enviar não passa
+  pelo webhook. O verificador (`services/astracalls-inbound-sync.ts`) a cada 2 min
+  reconcilia o sid, regrava o webhook e lê `GET /chats` + mensagens guardadas. Mensagem
+  dentro de 15 min segue o caminho ao vivo (automação uma vez; duplicata não dispara
+  de novo). O resto, e a importação dos últimos 30 dias ao conectar ou pelo botão
+  "Importar mensagens" (admin, em Conexões), entra com `metadata.historical` e não
+  reabre conversa concluída nem dispara automação, saudação, IA, follow-up, Maya ou
+  CRM. A tela de Conexões mostra a última mensagem recebida. Variáveis opcionais:
+  `ASTRACALLS_HISTORY_DAYS`, `ASTRACALLS_INBOUND_SYNC_MS`, `ASTRACALLS_LIVE_WINDOW_MINUTES`.
 - **`checkNumber` na interface `WhatsAppProvider`.** Pergunta se o JID tem
   conta no WhatsApp e devolve o endereço real (conta antiga pode vir sem o
   nono dígito). No Baileys é `sock.onWhatsApp`; no AstraCalls é

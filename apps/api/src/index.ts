@@ -3,6 +3,8 @@ import { mkdir } from "node:fs/promises";
 import pino from "pino";
 import { getPrisma, disconnectPrisma } from "@azvchat/database";
 import { AstraCallsProvider, QrCodeWhatsAppProvider, type WhatsAppProvider } from "@azvchat/whatsapp";
+import { webhookUrlWithSecret } from "./lib/astracalls-webhook-url.js";
+import { AstraCallsInboundSync } from "./services/astracalls-inbound-sync.js";
 import { loadConfig } from "./config.js";
 import { buildApp } from "./app.js";
 import { createRealtime } from "./realtime/socket.js";
@@ -83,7 +85,7 @@ async function main(): Promise<void> {
     provider = new AstraCallsProvider({
       apiUrl: config.ASTRACALLS_API_URL,
       apiKey: config.ASTRACALLS_API_KEY,
-      webhookUrl: config.ASTRACALLS_WEBHOOK_URL,
+      webhookUrl: webhookUrlWithSecret(config.ASTRACALLS_WEBHOOK_URL, config.ASTRACALLS_WEBHOOK_SECRET),
       sessionDir: config.sessionDir,
       logger: logger.child({ module: "whatsapp-provider" }),
     });
@@ -180,6 +182,25 @@ async function main(): Promise<void> {
   );
   instanceManager.wireProviderEvents();
   deps.instanceManager = instanceManager;
+
+  let inboundSync: AstraCallsInboundSync | null = null;
+  if (provider instanceof AstraCallsProvider) {
+    inboundSync = new AstraCallsInboundSync(
+      provider,
+      prisma,
+      instanceManager,
+      logger.child({ module: "astracalls-inbound" }),
+      {
+        historyDays: config.ASTRACALLS_HISTORY_DAYS,
+        intervalMs: config.ASTRACALLS_INBOUND_SYNC_MS,
+        liveWindowMs: config.ASTRACALLS_LIVE_WINDOW_MINUTES * 60_000,
+      },
+    );
+    instanceManager.setOnConnected((instanceId) => inboundSync?.onConnected(instanceId));
+    inboundSync.start();
+  }
+  deps.astracallsInbound = inboundSync;
+
   aiRuntime.start();
 
   const scheduler = new ScheduledMessageWorker(prisma, provider, io, logger);
@@ -214,6 +235,7 @@ async function main(): Promise<void> {
     logger.info({ event: "shutdown", signal });
     try {
       scheduler.stop();
+      inboundSync?.stop();
       automationWorker.stop();
       followUpScheduler.stop();
       broadcastWorker.stop();

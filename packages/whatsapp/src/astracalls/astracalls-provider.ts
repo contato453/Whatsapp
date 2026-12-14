@@ -7,6 +7,7 @@ import type {
   MediaPayload,
   MessageResult,
   MessageStatus,
+  NormalizedMessage,
   ProviderChat,
   ProviderContact,
   ProviderGroup,
@@ -24,6 +25,15 @@ import {
   type WhatsAppProviderEvents,
 } from "../provider.js";
 import { AstraCallsClient, AstraCallsHttpError } from "./client.js";
+import {
+  chatIsIgnored,
+  messageTimestampMs,
+  pickAstraSession,
+  prepareStoredMessage,
+  recoveredMessageIsHistorical,
+  unwrapAstraList,
+  webhookUrlFromPayload,
+} from "./inbound-sync.js";
 import { SessionMapping } from "./mapping.js";
 import { SseConsumer, type AstraSseEvent } from "./sse.js";
 import {
@@ -64,9 +74,9 @@ interface AstraState {
  * interno, estado por instância), mas troca o WebSocket do Baileys por
  * chamadas REST + webhook (mensagens/receipt) + SSE (QR, auth, chamadas).
  *
- * INCREMENTAL: o caminho de ENVIO e as leituras seguem o spec; o caminho de
- * RECEBIMENTO tem pontos `TODO(astracalls-live)` que só fecham observando o
- * tráfego real de um número pareado.
+ * Recebimento: webhook (ao vivo) e, se ele falhar, leitura do histórico que o
+ * AstraCalls guarda (`pullStoredMessages`). O SSE continua sendo QR, auth e
+ * chamada; um evento `message` nele, se aparecer, entra pelo mesmo parser.
  */
 export class AstraCallsProvider implements WhatsAppProvider {
   private readonly states = new Map<string, AstraState>();
@@ -124,6 +134,15 @@ export class AstraCallsProvider implements WhatsAppProvider {
    * entrava no registro. Guardado aqui até o `startCall` confirmar o id.
    */
   private readonly pendingCallStatus = new Map<string, AstraSseEvent>();
+  /**
+   * Sessões cujo webhook já foi conferido nesta vida do processo. Evita
+   * repetir o aviso a cada volta do verificador quando a imagem antiga não
+   * tem GET de webhook e a gente regrava a URL toda vez.
+   */
+  private readonly webhookReady = new Set<string>();
+  private webhookMissingLogged = false;
+  /** Última quantidade vista na DLQ, para não avisar a mesma fila a cada volta. */
+  private readonly lastDlqCount = new Map<string, number>();
 
   /**
    * Conversa de onde partiu cada chamada que NÓS discamos (callId → chat e
@@ -270,11 +289,10 @@ export class AstraCallsProvider implements WhatsAppProvider {
     // Aponta o webhook desta sessão para a nossa API. O envelope traz o sid,
     // e é por ele que a rota resolve de volta a instância.
     if (this.webhookUrl) {
-      try {
-        await this.client.setWebhook(sid, this.webhookUrl);
-      } catch (err) {
-        this.logger.warn({ instanceId, sid, event: "astracalls_webhook_set_failed", error: String(err) });
-      }
+      await this.ensureWebhook(instanceId);
+    } else if (!this.webhookMissingLogged) {
+      this.webhookMissingLogged = true;
+      this.logger.warn({ event: "astracalls_webhook_url_ausente", instanceId });
     }
     // Gravação de chamadas LIGADA por sessão: é conta a conta, e o registro de
     // Ligações depende dela. Sem isto, cada número novo nascia sem gravar e a
@@ -695,6 +713,222 @@ export class AstraCallsProvider implements WhatsAppProvider {
       .filter((c): c is ProviderContact => c !== null);
   }
 
+  /**
+   * Se o mapa aponta para uma sessão que não existe mais (Novo QR Code, ou
+   * o arquivo lido no boot desatualizado) e existe outra com o nome desta
+   * instância pareada, passa a usar essa. Não cria sessão.
+   */
+  async reconcileSid(instanceId: string): Promise<{ sid: string | null; remapped: boolean }> {
+    const current = this.getOrCreateState(instanceId).sid ?? (await this.mapping.getSid(instanceId));
+    let sessions: Array<{ id: string; name?: string; state?: string; paired?: boolean }> = [];
+    try {
+      const list = await this.client.listSessions();
+      sessions = list.sessions ?? [];
+    } catch (err) {
+      this.logger.warn({ instanceId, event: "astracalls_sessoes_indisponiveis", error: String(err) });
+      if (current) this.getOrCreateState(instanceId).sid = current;
+      return { sid: current, remapped: false };
+    }
+    const picked = pickAstraSession(sessions, { instanceId, currentSid: current });
+    if (!picked) return { sid: null, remapped: false };
+    if (picked.remapped) {
+      await this.mapping.set(instanceId, picked.id);
+      this.logger.warn({
+        instanceId,
+        event: "astracalls_sessao_reconciliada",
+        sidAnterior: current,
+        sid: picked.id,
+      });
+    } else if (current && sessions.length > 0 && !sessions.some((session) => session.id === current)) {
+      this.logger.warn({ instanceId, event: "astracalls_sessao_ausente", sid: current });
+    }
+    this.getOrCreateState(instanceId).sid = picked.id;
+    return { sid: picked.id, remapped: picked.remapped };
+  }
+
+  /**
+   * Garante que o AstraCalls chama a nossa URL. Compara sem registrar a URL
+   * (ela carrega o segredo). Imagem sem GET de webhook recebe POST de novo;
+   * o aviso de regravação sai uma vez por processo, não a cada volta.
+   */
+  async ensureWebhook(instanceId: string): Promise<void> {
+    if (!this.webhookUrl) {
+      if (!this.webhookMissingLogged) {
+        this.webhookMissingLogged = true;
+        this.logger.warn({ event: "astracalls_webhook_url_ausente", instanceId });
+      }
+      return;
+    }
+    let sid: string;
+    try {
+      sid = await this.requireSid(instanceId);
+    } catch {
+      return;
+    }
+    let currentUrl: string | null = null;
+    let consulted = false;
+    try {
+      const payload = await this.client.getWebhook(sid);
+      consulted = true;
+      currentUrl = webhookUrlFromPayload(payload);
+    } catch (err) {
+      this.logger.warn({ instanceId, event: "astracalls_webhook_consulta_falhou", error: String(err) });
+    }
+    if (consulted && currentUrl === this.webhookUrl) {
+      this.webhookReady.add(instanceId);
+      return;
+    }
+    try {
+      await this.client.setWebhook(sid, this.webhookUrl);
+      const already = this.webhookReady.has(instanceId);
+      this.webhookReady.add(instanceId);
+      if (!already) {
+        this.logger.info({
+          instanceId,
+          event: "astracalls_webhook_reregistrado",
+          tinhaUrl: Boolean(currentUrl),
+        });
+      }
+    } catch (err) {
+      this.webhookReady.delete(instanceId);
+      this.logger.warn({ instanceId, sid, event: "astracalls_webhook_set_failed", error: String(err) });
+    }
+  }
+
+  /** Avisa se a fila de falha do webhook desta sessão tem itens. Não reenvia. */
+  async noteWebhookDlq(instanceId: string): Promise<void> {
+    let sid: string;
+    try {
+      sid = await this.requireSid(instanceId);
+    } catch {
+      return;
+    }
+    let count: number | null = null;
+    try {
+      count = await this.client.countWebhookDlq(sid);
+    } catch (err) {
+      this.logger.warn({ instanceId, event: "astracalls_dlq_consulta_falhou", error: String(err) });
+      return;
+    }
+    if (count == null || count <= 0) {
+      this.lastDlqCount.set(instanceId, 0);
+      return;
+    }
+    if (this.lastDlqCount.get(instanceId) === count) return;
+    this.lastDlqCount.set(instanceId, count);
+    this.logger.warn({ instanceId, event: "astracalls_dlq_pendente", quantidade: count });
+  }
+
+  /**
+   * Lê conversas e mensagens guardadas no AstraCalls a partir de `since`.
+   * Mensagem dentro da janela ao vivo volta sem `historical` (a API dispara
+   * automação uma vez). O resto volta marcado como histórico. Não lança:
+   * chat que a imagem não sabe listar é pulado e avisado, sem o JID.
+   */
+  async pullStoredMessages(
+    instanceId: string,
+    opts: { since: Date; now?: Date; liveWindowMs: number; maxChats: number; maxPages: number },
+  ): Promise<{ messages: NormalizedMessage[]; truncated: boolean }> {
+    let sid: string;
+    try {
+      sid = await this.requireSid(instanceId);
+    } catch (err) {
+      this.logger.warn({ instanceId, event: "astracalls_sem_sessao", error: String(err) });
+      return { messages: [], truncated: false };
+    }
+    const sinceMs = opts.since.getTime();
+    const nowMs = (opts.now ?? new Date()).getTime();
+    let rawChats: unknown;
+    try {
+      rawChats = await this.client.getChats(sid);
+    } catch (err) {
+      this.logger.warn({ instanceId, event: "astracalls_chats_indisponiveis", error: String(err) });
+      return { messages: [], truncated: false };
+    }
+    const chats = Array.isArray(rawChats) ? rawChats : unwrapAstraList(rawChats);
+    const candidates: string[] = [];
+    for (const chat of chats) {
+      const record = asRecord(chat);
+      if (!record) continue;
+      const jid = asString(record.chat) ?? asString(record.id);
+      if (!jid) continue;
+      const normalized = normalizeJid(jid);
+      if (chatIsIgnored(normalized, asString(record.type))) continue;
+      const ts = messageTimestampMs(record.timestamp);
+      if (ts != null && ts < sinceMs) continue;
+      candidates.push(jid);
+    }
+    const selected = candidates.slice(0, Math.max(0, opts.maxChats));
+    let truncated = candidates.length > selected.length;
+    const messages: NormalizedMessage[] = [];
+    const seen = new Set<string>();
+    let failedChats = 0;
+    for (const jid of selected) {
+      const page = await this.readChatSince(instanceId, sid, jid, sinceMs, opts.maxPages);
+      if (page.failed) failedChats += 1;
+      if (page.truncated) truncated = true;
+      for (const raw of page.items) {
+        const data = prepareStoredMessage(raw);
+        if (!data) continue;
+        const ts = messageTimestampMs(data.timestamp);
+        if (ts == null || ts < sinceMs) continue;
+        const historical = recoveredMessageIsHistorical(ts, nowMs, opts.liveWindowMs);
+        const normalized = parseInboundMessage(
+          instanceId,
+          data,
+          historical ? () => null : (item) => this.buildDownload(sid, item),
+          { skipMedia: historical },
+        );
+        if (!normalized || seen.has(normalized.externalMessageId)) continue;
+        seen.add(normalized.externalMessageId);
+        normalized.historical = historical;
+        messages.push(normalized);
+      }
+    }
+    if (failedChats > 0) {
+      this.logger.warn({
+        instanceId,
+        event: "astracalls_mensagens_indisponiveis",
+        chats: failedChats,
+      });
+    }
+    return { messages, truncated };
+  }
+
+  private async readChatSince(
+    instanceId: string,
+    sid: string,
+    jid: string,
+    sinceMs: number,
+    maxPages: number,
+  ): Promise<{ items: unknown[]; failed: boolean; truncated: boolean }> {
+    const pageSize = 50;
+    const items: unknown[] = [];
+    try {
+      for (let page = 0; page < maxPages; page += 1) {
+        const body = await this.client.getChatMessages(sid, jid, {
+          limit: pageSize,
+          offset: page * pageSize,
+          raw: true,
+        });
+        const list = unwrapAstraList(body);
+        if (list.length === 0) break;
+        items.push(...list);
+        const oldest = asRecord(list[list.length - 1]);
+        const oldestMs = oldest ? messageTimestampMs(oldest.timestamp) : null;
+        if (list.length < pageSize || (oldestMs != null && oldestMs < sinceMs)) break;
+        if (page === maxPages - 1) return { items, failed: false, truncated: true };
+      }
+      return { items, failed: false, truncated: false };
+    } catch (err) {
+      if (err instanceof AstraCallsHttpError && (err.status === 404 || err.status === 405)) {
+        return { items, failed: true, truncated: false };
+      }
+      this.logger.warn({ instanceId, event: "astracalls_chat_mensagens_falhou", error: String(err) });
+      return { items, failed: true, truncated: false };
+    }
+  }
+
   async shutdownAll(): Promise<void> {
     this.sse.stop();
     this.sseStarted = false;
@@ -705,8 +939,22 @@ export class AstraCallsProvider implements WhatsAppProvider {
   // Recebimento: webhook (mensagens/receipt) e SSE (QR, auth, chamadas).
   // ---------------------------------------------------------------------------
 
-  /** Chamado pela rota de webhook da API. Nunca lança — só loga e ignora. */
+  /**
+   * Chamado pela rota de webhook da API. Nunca lança — só loga e ignora.
+   * Espera o mapa sid→instância carregar: no boot o arquivo ainda está
+   * sendo lido e, sem essa espera, todo evento caía em
+   * `astracalls_webhook_unknown_session` e a mensagem se perdia.
+   */
   handleWebhook(payload: unknown): void {
+    void this.handleWebhookAsync(payload);
+  }
+
+  private async handleWebhookAsync(payload: unknown): Promise<void> {
+    try {
+      await this.mapping.preload();
+    } catch (err) {
+      this.logger.warn({ event: "astracalls_mapping_preload_failed", error: String(err) });
+    }
     const envelope = asRecord(payload);
     if (!envelope) return;
     const sid = asString(envelope.session);
@@ -966,6 +1214,16 @@ export class AstraCallsProvider implements WhatsAppProvider {
           // Outra aba/instância assumiu a chamada — só registra.
           this.logger.debug({ event: "astracalls_call_claimed" });
           return;
+        case "message": {
+          // Via redundante: o SSE de hoje leva QR, auth e chamada, não
+          // mensagem. Se uma versão passar a espelhar o webhook aqui, a
+          // mensagem entra pelo mesmo parser — e o id deduplica com o POST.
+          const sid = asString(event.sessionId) ?? asString(event.session);
+          const data = asRecord(event.data) ?? asRecord(event.message);
+          if (!sid || !data) return;
+          this.handleWebhook({ session: sid, event: "message", data });
+          return;
+        }
         default:
           return;
       }

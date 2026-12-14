@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Archive,
   DatabaseBackup,
+  Download,
   Pencil,
   Plug,
   PlugZap,
@@ -64,6 +65,19 @@ export default function WhatsAppPage() {
   }, []);
 
   useEffect(load, [load]);
+
+  // O horário da última mensagem recebida muda sem a conexão mudar de
+  // status. A lista se atualiza sozinha para a equipe perceber um número
+  // que parou de receber.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      api
+        .get<{ instances: InstanceDto[] }>("/whatsapp-instances")
+        .then((data) => setInstances(data.instances))
+        .catch(() => undefined);
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     api
@@ -173,6 +187,31 @@ export default function WhatsAppPage() {
       setNotice({
         tone: "error",
         text: err instanceof ApiError ? err.message : "Não foi possível renomear o número",
+      });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function importMessages(instance: InstanceDto) {
+    if (
+      !window.confirm(
+        `Importar as mensagens dos últimos 30 dias de "${instance.name}"? Elas entram no histórico, sem disparar automação, saudação ou resposta de IA. O que já está no AZVChat não é duplicado.`,
+      )
+    ) {
+      return;
+    }
+    setBusy(instance.id);
+    try {
+      await api.post(`/whatsapp-instances/${instance.id}/import-messages`, {});
+      setNotice({
+        tone: "ok",
+        text: "Importação iniciada. As mensagens entram no histórico sem disparar automações. Atualize a tela de Conversas daqui a pouco para vê-las.",
+      });
+    } catch (err) {
+      setNotice({
+        tone: "error",
+        text: err instanceof ApiError ? err.message : "Não foi possível importar as mensagens",
       });
     } finally {
       setBusy(null);
@@ -415,7 +454,8 @@ export default function WhatsAppPage() {
             <span className="w-52 shrink-0">Responsável padrão</span>
             <span className="w-28 shrink-0">Backup</span>
             <span className="w-36 shrink-0">Status</span>
-            <span className="w-44 shrink-0">Última conexão</span>
+            <span className="w-40 shrink-0">Última recebida</span>
+            <span className="w-40 shrink-0">Última conexão</span>
             <span className="w-56 shrink-0 text-right">Ações</span>
           </div>
           <ul className="divide-y divide-slate-200">
@@ -542,7 +582,12 @@ export default function WhatsAppPage() {
                     <Badge color={statusColor}>{statusLabel}</Badge>
                   </div>
 
-                  <div className="w-44 shrink-0 text-xs text-slate-400">
+                  <div className="w-40 shrink-0 text-xs text-slate-500">
+                    <span className="lg:hidden">Última recebida: </span>
+                    {instance.lastInboundAt ? formatDateTime(instance.lastInboundAt) : "nenhuma"}
+                  </div>
+
+                  <div className="w-40 shrink-0 text-xs text-slate-400">
                     <span className="lg:hidden">Última conexão: </span>
                     {instance.lastConnectionAt ? formatDateTime(instance.lastConnectionAt) : "nunca"}
                   </div>
@@ -582,6 +627,17 @@ export default function WhatsAppPage() {
                     )}
                     {/* Excluir número é fixo no código: só administrador, sem
                         chave no catálogo. */}
+                    {me?.role === "admin" && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy === instance.id}
+                        onClick={() => void importMessages(instance)}
+                        title="Busca no AstraCalls as mensagens dos últimos 30 dias que não chegaram pelo webhook"
+                      >
+                        <Download className="h-3.5 w-3.5" /> Importar mensagens
+                      </Button>
+                    )}
                     {me?.role === "admin" && (
                       <Button size="sm" variant="danger" disabled={busy === instance.id} onClick={() => remove(instance)}>
                         <Trash2 className="h-3.5 w-3.5" /> Excluir
