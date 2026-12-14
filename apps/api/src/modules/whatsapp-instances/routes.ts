@@ -20,6 +20,7 @@ import {
 import { unassignedConversationWhere } from "../../lib/conversation-assignment.js";
 import { conversationInclude } from "../../lib/conversation-events.js";
 import { conversationAudience } from "../../realtime/socket.js";
+import { lastInboundByInstance } from "../../lib/last-inbound.js";
 import type { AppDeps } from "../../types.js";
 
 const createInstanceSchema = z.object({
@@ -61,7 +62,20 @@ export async function whatsappInstanceRoutes(app: FastifyInstance, deps: AppDeps
       where: { organizationId: request.user.organizationId, ...instanceIdScope(allowed) },
       orderBy: { createdAt: "asc" },
     });
-    return { instances: instances.map(serializeInstance) };
+    let lastInbound = new Map<string, Date>();
+    try {
+      lastInbound = await lastInboundByInstance(
+        deps.prisma,
+        instances.map((instance) => instance.id),
+      );
+    } catch (err) {
+      deps.logger.warn({ event: "last_inbound_query_failed", error: String(err) });
+    }
+    return {
+      instances: instances.map((instance) =>
+        serializeInstance(instance, { lastInboundAt: lastInbound.get(instance.id) ?? null }),
+      ),
+    };
   });
 
   /** Garante que o departamento informado pertence à organização. */
@@ -482,6 +496,45 @@ export async function whatsappInstanceRoutes(app: FastifyInstance, deps: AppDeps
         entityId: id,
       });
       return { ok: true };
+    },
+  );
+
+  app.post(
+    "/whatsapp-instances/:id/import-messages",
+    { preHandler: requireRole("admin") },
+    async (request, reply) => {
+      const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+      const body = z
+        .object({ days: z.number().int().min(1).max(90).optional() })
+        .parse(request.body ?? {});
+      const instance = await findInstanceOr404(id, request.user);
+      if (!deps.astracallsInbound) {
+        throw new AppError(
+          "Importar mensagens só está disponível quando o WhatsApp é o AstraCalls.",
+          409,
+          "astracalls_import_indisponivel",
+        );
+      }
+      const result = deps.astracallsInbound.importHistory(instance.id, {
+        days: body.days,
+        force: true,
+      });
+      if (!result.started) {
+        throw new AppError(
+          "Já existe uma importação deste número em andamento.",
+          409,
+          "import_em_andamento",
+        );
+      }
+      deps.audit.record({
+        organizationId: request.user.organizationId,
+        userId: request.user.sub,
+        action: "whatsapp.history_import_requested",
+        entityType: "WhatsAppInstance",
+        entityId: instance.id,
+        metadata: body.days ? { days: body.days } : undefined,
+      });
+      return reply.code(202).send({ started: true, days: body.days ?? deps.config.ASTRACALLS_HISTORY_DAYS });
     },
   );
 

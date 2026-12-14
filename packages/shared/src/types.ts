@@ -128,6 +128,12 @@ export interface NormalizedMessage {
    * mensagem de voz recebida ficam zerados na tela.
    */
   mediaDurationSeconds?: number;
+  /**
+   * Veio do histórico guardado no provedor, não de um evento ao vivo.
+   * A ingestão grava a mensagem e não reabre conversa concluída; a API não
+   * dispara automação, saudação, IA, follow-up, Maya nem CRM.
+   */
+  historical?: boolean;
   timestamp: Date;
   media: {
     mimeType: string | null;

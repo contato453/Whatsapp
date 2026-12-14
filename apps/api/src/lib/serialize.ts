@@ -151,7 +151,10 @@ export function serializeUserWithAccess(
   };
 }
 
-export function serializeInstance(instance: WhatsAppInstance) {
+export function serializeInstance(
+  instance: WhatsAppInstance,
+  extra?: { lastInboundAt?: Date | null },
+) {
   return {
     id: instance.id,
     name: instance.name,
@@ -165,6 +168,11 @@ export function serializeInstance(instance: WhatsAppInstance) {
     provider: instance.provider,
     lastConnectionAt: instance.lastConnectionAt?.toISOString() ?? null,
     lastDisconnectionAt: instance.lastDisconnectionAt?.toISOString() ?? null,
+    /**
+     * Última mensagem que o CLIENTE mandou neste número. "Conectado" não
+     * diz se o recebimento parou; este horário diz.
+     */
+    lastInboundAt: extra?.lastInboundAt ? extra.lastInboundAt.toISOString() : null,
     createdAt: instance.createdAt.toISOString(),
   };
 }

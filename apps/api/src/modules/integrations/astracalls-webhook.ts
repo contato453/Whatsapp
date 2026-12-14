@@ -19,6 +19,7 @@ export async function astracallsWebhookRoutes(app: FastifyInstance, deps: AppDep
   async function autenticar(request: FastifyRequest): Promise<void> {
     const secret = deps.config.ASTRACALLS_WEBHOOK_SECRET;
     if (!secret) {
+      deps.logger.warn({ event: "astracalls_webhook_nao_configurado" });
       throw new AppError(
         "Webhook do AstraCalls não está configurado nesta API.",
         503,
@@ -27,8 +28,15 @@ export async function astracallsWebhookRoutes(app: FastifyInstance, deps: AppDep
     }
     const query = request.query as { secret?: string };
     const headerSecret = request.headers["x-webhook-secret"];
-    const recebido = query.secret ?? (typeof headerSecret === "string" ? headerSecret : "");
+    const viaQuery = typeof query.secret === "string" && query.secret.length > 0;
+    const viaHeader = typeof headerSecret === "string" && headerSecret.length > 0;
+    const recebido = viaQuery ? query.secret! : viaHeader ? headerSecret : "";
     if (!recebido || recebido !== secret) {
+      // Sem o valor e sem a URL: os dois podem carregar o segredo.
+      deps.logger.warn({
+        event: "astracalls_webhook_segredo_recusado",
+        via: viaQuery ? "query" : viaHeader ? "header" : "ausente",
+      });
       throw new AppError("Não autorizado.", 401, "unauthorized");
     }
   }
@@ -47,7 +55,18 @@ export async function astracallsWebhookRoutes(app: FastifyInstance, deps: AppDep
 
   app.post(
     "/integrations/astracalls/webhook",
-    { preHandler: autenticar },
+    {
+      // O limite global (300/min por IP) é do navegador. Todo o AstraCalls
+      // sai de um IP só: estourar o teto devolve 429, o circuit breaker da
+      // sessão abre e aquele número continua "conectado" sem receber.
+      // Teto próprio, alto, para um escritório inteiro caber.
+      config: { rateLimit: { max: 6000, timeWindow: "1 minute" } },
+      // A URL traz o segredo na query. O log automático do Fastify imprimiria
+      // a linha inteira; este nível cala o access log da rota. Os avisos
+      // nossos saem pelo logger da aplicação, sem o segredo.
+      logLevel: "silent",
+      preHandler: autenticar,
+    },
     async (request, reply) => {
       const parsed = envelopeSchema.safeParse(request.body);
       if (!parsed.success) {

@@ -59,6 +59,32 @@ const envSchema = z.object({
    */
   ASTRACALLS_WEBHOOK_SECRET: optionalEnv(z.string().min(16)),
   /**
+   * Quantos dias de histórico o AstraCalls devolve ao conectar e no botão
+   * "Importar mensagens". Padrão 30. Linha vazia no `.env` usa o padrão —
+   * não é obrigatório configurar.
+   */
+  ASTRACALLS_HISTORY_DAYS: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z.coerce.number().int().min(1).max(90).default(30),
+  ),
+  /**
+   * De quanto em quanto o verificador relê mensagens recentes de cada número
+   * conectado, para o caso de o webhook não entregar. Padrão 2 minutos.
+   */
+  ASTRACALLS_INBOUND_SYNC_MS: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z.coerce.number().int().min(15_000).max(30 * 60_000).default(120_000),
+  ),
+  /**
+   * Mensagem recuperada mais nova que esta janela segue o caminho ao vivo
+   * (automação uma vez). Mais velha entra como histórico, sem automação.
+   * Padrão 15 minutos.
+   */
+  ASTRACALLS_LIVE_WINDOW_MINUTES: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z.coerce.number().int().min(1).max(24 * 60).default(15),
+  ),
+  /**
    * Diretório onde o AstraCalls grava os MP3 das chamadas, compartilhado com
    * a API por volume (ex.: `/recordings`). Só serve para a ferramenta de
    * EXCLUSÃO de gravações por período liberar espaço na VPS — sem ele, a

@@ -119,6 +119,8 @@ export interface InstanceDto {
   provider: string;
   lastConnectionAt: string | null;
   lastDisconnectionAt: string | null;
+  /** Última mensagem recebida do cliente neste número. Null = nenhuma. */
+  lastInboundAt: string | null;
   createdAt: string;
 }
 

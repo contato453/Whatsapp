@@ -8,15 +8,18 @@ import type {
 import {
   CALL_END_REASON_LABELS,
   RealtimeEvents,
+  messageSideEffectsAllowed,
   readMessageSecret,
   type CallEvent,
   type CallIncomingPayload,
+  type NormalizedMessage,
 } from "@azvchat/shared";
 import type { WhatsAppProvider } from "@azvchat/whatsapp";
 import { decryptEditedText } from "@azvchat/whatsapp";
 import type { Server } from "socket.io";
 import type { Logger } from "pino";
 import { conversationAudience, instanceAudience } from "../realtime/socket.js";
+import { emitConversationUpdated } from "../lib/conversation-events.js";
 import { serializeConversation, serializeMessage, serializePinnedItems } from "../lib/serialize.js";
 import { resolveCallerIdentity } from "../lib/call-identity.js";
 import { handleCrmClientReply } from "../lib/crm-follow-up.js";
@@ -87,6 +90,18 @@ export class InstanceManager {
   /** Conversas sem foto disponível — evita repetir download a cada evento. */
   private readonly avatarsUnavailable = new Set<string>();
   private avatarSyncRunning = false;
+  /**
+   * Importação histórica não manda `message:new` (isso tocaria o aviso e
+   * piscaria o título para cada mensagem antiga). Um `conversation:updated`
+   * por conversa, depois que o lote acalma, atualiza a prévia da lista.
+   */
+  private readonly historicalRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** AstraCalls: ao conectar, puxa o histórico que o webhook não entregou. */
+  private onConnectedHook: ((instanceId: string) => void) | null = null;
+
+  setOnConnected(hook: (instanceId: string) => void): void {
+    this.onConnectedHook = hook;
+  }
 
   constructor(
     private readonly prisma: PrismaClient,
@@ -178,219 +193,8 @@ export class InstanceManager {
     });
 
     this.provider.on("message", (message) => {
-      void this.withOrg(message.instanceId, async (organizationId) => {
-        // A partir daqui a mensagem já foi GRAVADA (ou `ingest` decidiu, com
-        // log próprio, que não havia o que gravar) — o que resta é publicar
-        // em tempo real. Um try/catch dedicado, e não só o `catch` genérico
-        // de `withOrg`, porque aqui já sabemos o chat e o id externo da
-        // mensagem: uma falha nesta etapa NÃO perde a mensagem (ela já está
-        // no banco, aparece ao recarregar), mas sem o contexto certo no log
-        // a equipe não teria como diferenciar "sumiu de vez" de "só não
-        // chegou ao vivo".
-        try {
-          const result = await this.ingest.ingest(message, { organizationId });
-          // O nome que o WhatsApp envia junto da mensagem (pushName) costuma
-          // ser a melhor fonte para identificar participantes de grupo.
-          if (message.chatType === "group" && message.senderExternalId && message.senderName) {
-            void this.enrichParticipant(
-              message.instanceId,
-              message.externalChatId,
-              message.senderExternalId,
-              message.senderName,
-              message.senderPhone,
-            );
-          }
-          if (message.chatType === "group") {
-            void this.ensureGroupKnown(message.instanceId, message.externalChatId);
-          }
-          // Mensagem que já existia e voltou com texto diferente: é a edição
-          // que o reenvio do servidor revelou. Publica a atualização, e não
-          // uma bolha nova.
-          if (result?.edited) {
-            const [conversa, atualizada] = await Promise.all([
-              this.prisma.conversation.findUnique({
-                where: { id: result.conversationId },
-                select: {
-                  id: true,
-                  whatsappInstanceId: true,
-                  departmentId: true,
-                  assignedUserId: true,
-                },
-              }),
-              this.prisma.message.findUnique({ where: { id: result.messageId } }),
-            ]);
-            if (conversa && atualizada) {
-              this.io
-                .to(conversationAudience(organizationId, conversa))
-                .emit(RealtimeEvents.MessageUpdated, serializeMessage(atualizada));
-              // Terceiro canal de edição (reenvio pedido ao servidor): mesmo
-              // cuidado dos outros dois — mensagem fixada acompanha o texto
-              // novo na faixa, sem reload.
-              const refreshedByEdit = await pinnedItemsIfMessagePinned(
-                this.prisma,
-                conversa.id,
-                atualizada.id,
-              );
-              if (refreshedByEdit) {
-                this.io
-                  .to(conversationAudience(organizationId, conversa))
-                  .emit(RealtimeEvents.PinnedItems, {
-                    conversationId: conversa.id,
-                    items: serializePinnedItems(refreshedByEdit),
-                  });
-              }
-            }
-            return;
-          }
-          if (!result?.isNewMessage) return;
-          const [conversation, persisted] = await Promise.all([
-            this.prisma.conversation.findUnique({
-              where: { id: result.conversationId },
-              include: {
-                assignedUser: true,
-                department: true,
-                instance: true,
-                tags: { include: { tag: true } },
-              },
-            }),
-            this.prisma.message.findUnique({ where: { id: result.messageId } }),
-          ]);
-          if (!conversation || !persisted) return;
-          // Follow-up automático: cliente respondendo cancela a régua em
-          // andamento; mensagem de SAÍDA que chegou por aqui (outro
-          // aparelho ligado à mesma conta, não o composer — que hoje já
-          // cria a mensagem direto e nunca passa por `ingest()`) reinicia a
-          // contagem, exatamente como reiniciaria se tivesse saído daqui.
-          // Nunca derruba a publicação em tempo real: é aviso, não requisito.
-          // DISPAROS: a resposta do contato marca a entrega (é a taxa de
-          // resposta, a única métrica que diz se a campanha funcionou) e,
-          // quando a mensagem é "SAIR"/"PARAR", descadastra o número na hora
-          // — em TODA campanha da organização. Receber depois de pedir para
-          // sair é o que vira denúncia, e denúncia derruba o chip mais rápido
-          // que volume. Engole a própria falha: mensagem de cliente não pode
-          // se perder porque o módulo de campanha tropeçou.
-          if (message.direction === "inbound") {
-            try {
-              const efeito = await handleBroadcastInbound(this.prisma, {
-                organizationId: conversation.organizationId,
-                conversationId: result.conversationId,
-                content: persisted.content,
-              });
-              if (efeito.delivery && this.broadcast) {
-                await this.broadcast.handleReply({
-                  organizationId: conversation.organizationId,
-                  campaignId: efeito.delivery.campaignId,
-                  conversationId: result.conversationId,
-                  phone: efeito.delivery.phone,
-                  contactName: efeito.delivery.contactName,
-                });
-              }
-            } catch (err) {
-              this.logger.warn({
-                conversationId: result.conversationId,
-                event: "broadcast_inbound_hook_failed",
-                error: String(err),
-              });
-            }
-          }
-          try {
-            if (message.direction === "inbound") {
-              await handleInboundMessage(this.followUpDeps(), result.conversationId);
-            } else {
-              await handleOutboundMessage(this.followUpDeps(), result.conversationId);
-            }
-          } catch (err) {
-            this.logger.warn({
-              conversationId: result.conversationId,
-              event: "follow_up_message_hook_failed",
-              error: String(err),
-            });
-          }
-          // Conversa individual leva o nome da PESSOA no título — o DTO da
-          // mensagem não pode sobrescrever o nome corrigido na lista.
-          const personName = await resolveConversationPersonName(
-            this.prisma,
-            organizationId,
-            conversation,
-          );
-          const room = conversationAudience(organizationId, conversation);
-          this.io.to(room).emit(RealtimeEvents.MessageNew, {
-            conversation: serializeConversation(conversation, personName),
-            message: serializeMessage(persisted),
-          });
-          this.io
-            .to(room)
-            .emit(RealtimeEvents.ConversationUpdated, serializeConversation(conversation, personName));
-
-          // Motor de automações (construtor visual de fluxos): só mensagem de
-          // ENTRADA nova aciona gatilho — a mensagem que a própria equipe
-          // manda (ou que a automação acabou de mandar) nunca reabre a
-          // checagem de fluxo. `handleIncomingMessage` nunca lança, mesma
-          // regra do `ingest()`.
-          // O grupo da Maya é dela: fluxo de automação e IA de atendimento
-          // ficam de fora, senão duas IAs respondem a mesma pergunta.
-          const grupoDaMaya = this.maya?.ehOGrupo(conversation) ?? false;
-
-          if (message.direction === "inbound" && !grupoDaMaya) {
-            void this.automation.handleIncomingMessage({
-              organizationId,
-              conversationId: conversation.id,
-              content: persisted.content,
-            });
-          }
-
-          // Só mensagem RECEBIDA aciona a IA — o eco do que a equipe (ou a
-          // própria IA) enviou nunca vira turno. O motor tem fila e debounce
-          // próprios e nunca lança.
-          if (persisted.direction === "inbound" && !conversation.archivedAt && !grupoDaMaya) {
-            this.aiRuntime?.onInboundMessage({
-              organizationId,
-              conversationId: conversation.id,
-              messageId: persisted.id,
-            });
-          }
-
-          // Maya no WhatsApp: só mensagem RECEBIDA, e o próprio serviço filtra
-          // grupo e número. Nunca lança nem espera (fila própria). O telefone
-          // gravado vem primeiro porque a ingestão completa o número de quem
-          // chega como LID a partir dos participantes do grupo.
-          if (persisted.direction === "inbound") {
-            this.maya?.onInboundMessage({
-              conversation,
-              senderPhone: persisted.senderPhone ?? message.senderPhone ?? null,
-              content: persisted.type === "text" ? persisted.content : null,
-              audio: persisted.type === "audio" ? persisted : null,
-            });
-          }
-
-          // CRM: o cliente respondeu. Marca a última interação nas
-          // oportunidades abertas desta conversa e INTERROMPE o follow-up que
-          // estava a caminho — mandar "ainda tem interesse?" depois de a
-          // pessoa responder é o erro que faz o cliente perder a confiança no
-          // escritório. Só mensagem RECEBIDA passa por aqui; a equipe
-          // respondendo não cancela nada, porque a régua existe justamente
-          // enquanto o cliente não responde. Nunca lança (ver a função).
-          if (persisted.direction === "inbound") {
-            await handleCrmClientReply(
-              { prisma: this.prisma, io: this.io, logger: this.logger },
-              organizationId,
-              conversation.id,
-              persisted.timestamp,
-            );
-          }
-        } catch (err) {
-          this.logger.error({
-            instanceId: message.instanceId,
-            externalChatId: message.externalChatId,
-            externalMessageId: message.externalMessageId,
-            type: message.type,
-            event: "message_realtime_publish_failed",
-            error: String(err),
-          });
-        }
-      });
+      void this.acceptProviderMessage(message);
     });
-
     this.provider.on("message-status", (update) => {
       void this.withOrg(update.instanceId, async (organizationId) => {
         const conversation = await this.prisma.conversation.findUnique({
@@ -1066,6 +870,261 @@ export class InstanceManager {
     });
   }
 
+
+  /**
+   * Grava uma mensagem vinda do provider (webhook, SSE ou o verificador do
+   * AstraCalls). Devolve se a linha é nova: o verificador só avisa quando
+   * recuperou algo que o webhook não tinha entregue.
+   */
+  async acceptProviderMessage(message: NormalizedMessage): Promise<boolean> {
+    let created = false;
+    await this.withOrg(message.instanceId, async (organizationId) => {
+      created = await this.handleProviderMessage(message, organizationId);
+    });
+    return created;
+  }
+
+  private async handleProviderMessage(
+    message: NormalizedMessage,
+    organizationId: string,
+  ): Promise<boolean> {
+        // A partir daqui a mensagem já foi GRAVADA (ou `ingest` decidiu, com
+        // log próprio, que não havia o que gravar) — o que resta é publicar
+        // em tempo real. Um try/catch dedicado, e não só o `catch` genérico
+        // de `withOrg`, porque aqui já sabemos o chat e o id externo da
+        // mensagem: uma falha nesta etapa NÃO perde a mensagem (ela já está
+        // no banco, aparece ao recarregar), mas sem o contexto certo no log
+        // a equipe não teria como diferenciar "sumiu de vez" de "só não
+        // chegou ao vivo".
+        try {
+          const result = await this.ingest.ingest(message, { organizationId });
+          // O nome que o WhatsApp envia junto da mensagem (pushName) costuma
+          // ser a melhor fonte para identificar participantes de grupo.
+          if (message.chatType === "group" && message.senderExternalId && message.senderName) {
+            void this.enrichParticipant(
+              message.instanceId,
+              message.externalChatId,
+              message.senderExternalId,
+              message.senderName,
+              message.senderPhone,
+            );
+          }
+          if (message.chatType === "group") {
+            void this.ensureGroupKnown(message.instanceId, message.externalChatId);
+          }
+          // Mensagem que já existia e voltou com texto diferente: é a edição
+          // que o reenvio do servidor revelou. Publica a atualização, e não
+          // uma bolha nova.
+          if (result?.edited) {
+            const [conversa, atualizada] = await Promise.all([
+              this.prisma.conversation.findUnique({
+                where: { id: result.conversationId },
+                select: {
+                  id: true,
+                  whatsappInstanceId: true,
+                  departmentId: true,
+                  assignedUserId: true,
+                },
+              }),
+              this.prisma.message.findUnique({ where: { id: result.messageId } }),
+            ]);
+            if (conversa && atualizada) {
+              this.io
+                .to(conversationAudience(organizationId, conversa))
+                .emit(RealtimeEvents.MessageUpdated, serializeMessage(atualizada));
+              // Terceiro canal de edição (reenvio pedido ao servidor): mesmo
+              // cuidado dos outros dois — mensagem fixada acompanha o texto
+              // novo na faixa, sem reload.
+              const refreshedByEdit = await pinnedItemsIfMessagePinned(
+                this.prisma,
+                conversa.id,
+                atualizada.id,
+              );
+              if (refreshedByEdit) {
+                this.io
+                  .to(conversationAudience(organizationId, conversa))
+                  .emit(RealtimeEvents.PinnedItems, {
+                    conversationId: conversa.id,
+                    items: serializePinnedItems(refreshedByEdit),
+                  });
+              }
+            }
+            return false;
+          }
+          if (!result?.isNewMessage) return false;
+          const [conversation, persisted] = await Promise.all([
+            this.prisma.conversation.findUnique({
+              where: { id: result.conversationId },
+              include: {
+                assignedUser: true,
+                department: true,
+                instance: true,
+                tags: { include: { tag: true } },
+              },
+            }),
+            this.prisma.message.findUnique({ where: { id: result.messageId } }),
+          ]);
+          if (!conversation || !persisted) return false;
+          // Histórica: grava e atualiza a lista, sem som e sem automação.
+          // message:new tocaria o aviso para cada mensagem antiga importada.
+          if (!messageSideEffectsAllowed(message, true)) {
+            this.scheduleHistoricalListRefresh(organizationId, result.conversationId);
+            return true;
+          }
+          // Follow-up automático: cliente respondendo cancela a régua em
+          // andamento; mensagem de SAÍDA que chegou por aqui (outro
+          // aparelho ligado à mesma conta, não o composer — que hoje já
+          // cria a mensagem direto e nunca passa por `ingest()`) reinicia a
+          // contagem, exatamente como reiniciaria se tivesse saído daqui.
+          // Nunca derruba a publicação em tempo real: é aviso, não requisito.
+          // DISPAROS: a resposta do contato marca a entrega (é a taxa de
+          // resposta, a única métrica que diz se a campanha funcionou) e,
+          // quando a mensagem é "SAIR"/"PARAR", descadastra o número na hora
+          // — em TODA campanha da organização. Receber depois de pedir para
+          // sair é o que vira denúncia, e denúncia derruba o chip mais rápido
+          // que volume. Engole a própria falha: mensagem de cliente não pode
+          // se perder porque o módulo de campanha tropeçou.
+          if (message.direction === "inbound") {
+            try {
+              const efeito = await handleBroadcastInbound(this.prisma, {
+                organizationId: conversation.organizationId,
+                conversationId: result.conversationId,
+                content: persisted.content,
+              });
+              if (efeito.delivery && this.broadcast) {
+                await this.broadcast.handleReply({
+                  organizationId: conversation.organizationId,
+                  campaignId: efeito.delivery.campaignId,
+                  conversationId: result.conversationId,
+                  phone: efeito.delivery.phone,
+                  contactName: efeito.delivery.contactName,
+                });
+              }
+            } catch (err) {
+              this.logger.warn({
+                conversationId: result.conversationId,
+                event: "broadcast_inbound_hook_failed",
+                error: String(err),
+              });
+            }
+          }
+          try {
+            if (message.direction === "inbound") {
+              await handleInboundMessage(this.followUpDeps(), result.conversationId);
+            } else {
+              await handleOutboundMessage(this.followUpDeps(), result.conversationId);
+            }
+          } catch (err) {
+            this.logger.warn({
+              conversationId: result.conversationId,
+              event: "follow_up_message_hook_failed",
+              error: String(err),
+            });
+          }
+          // Conversa individual leva o nome da PESSOA no título — o DTO da
+          // mensagem não pode sobrescrever o nome corrigido na lista.
+          const personName = await resolveConversationPersonName(
+            this.prisma,
+            organizationId,
+            conversation,
+          );
+          const room = conversationAudience(organizationId, conversation);
+          this.io.to(room).emit(RealtimeEvents.MessageNew, {
+            conversation: serializeConversation(conversation, personName),
+            message: serializeMessage(persisted),
+          });
+          this.io
+            .to(room)
+            .emit(RealtimeEvents.ConversationUpdated, serializeConversation(conversation, personName));
+
+          // Motor de automações (construtor visual de fluxos): só mensagem de
+          // ENTRADA nova aciona gatilho — a mensagem que a própria equipe
+          // manda (ou que a automação acabou de mandar) nunca reabre a
+          // checagem de fluxo. `handleIncomingMessage` nunca lança, mesma
+          // regra do `ingest()`.
+          // O grupo da Maya é dela: fluxo de automação e IA de atendimento
+          // ficam de fora, senão duas IAs respondem a mesma pergunta.
+          const grupoDaMaya = this.maya?.ehOGrupo(conversation) ?? false;
+
+          if (message.direction === "inbound" && !grupoDaMaya) {
+            void this.automation.handleIncomingMessage({
+              organizationId,
+              conversationId: conversation.id,
+              content: persisted.content,
+            });
+          }
+
+          // Só mensagem RECEBIDA aciona a IA — o eco do que a equipe (ou a
+          // própria IA) enviou nunca vira turno. O motor tem fila e debounce
+          // próprios e nunca lança.
+          if (persisted.direction === "inbound" && !conversation.archivedAt && !grupoDaMaya) {
+            this.aiRuntime?.onInboundMessage({
+              organizationId,
+              conversationId: conversation.id,
+              messageId: persisted.id,
+            });
+          }
+
+          // Maya no WhatsApp: só mensagem RECEBIDA, e o próprio serviço filtra
+          // grupo e número. Nunca lança nem espera (fila própria). O telefone
+          // gravado vem primeiro porque a ingestão completa o número de quem
+          // chega como LID a partir dos participantes do grupo.
+          if (persisted.direction === "inbound") {
+            this.maya?.onInboundMessage({
+              conversation,
+              senderPhone: persisted.senderPhone ?? message.senderPhone ?? null,
+              content: persisted.type === "text" ? persisted.content : null,
+              audio: persisted.type === "audio" ? persisted : null,
+            });
+          }
+
+          // CRM: o cliente respondeu. Marca a última interação nas
+          // oportunidades abertas desta conversa e INTERROMPE o follow-up que
+          // estava a caminho — mandar "ainda tem interesse?" depois de a
+          // pessoa responder é o erro que faz o cliente perder a confiança no
+          // escritório. Só mensagem RECEBIDA passa por aqui; a equipe
+          // respondendo não cancela nada, porque a régua existe justamente
+          // enquanto o cliente não responde. Nunca lança (ver a função).
+          if (persisted.direction === "inbound") {
+            await handleCrmClientReply(
+              { prisma: this.prisma, io: this.io, logger: this.logger },
+              organizationId,
+              conversation.id,
+              persisted.timestamp,
+            );
+          }
+          return true;
+        } catch (err) {
+          this.logger.error({
+            instanceId: message.instanceId,
+            externalChatId: message.externalChatId,
+            externalMessageId: message.externalMessageId,
+            type: message.type,
+            event: "message_realtime_publish_failed",
+            error: String(err),
+          });
+          return false;
+        }
+  }
+
+  /** Uma atualização de lista por conversa, depois que o lote histórico acalma. */
+  private scheduleHistoricalListRefresh(organizationId: string, conversationId: string): void {
+    const previous = this.historicalRefreshTimers.get(conversationId);
+    if (previous) clearTimeout(previous);
+    const timer = setTimeout(() => {
+      this.historicalRefreshTimers.delete(conversationId);
+      void emitConversationUpdated(this.prisma, this.io, conversationId, organizationId).catch((err: unknown) => {
+        this.logger.warn({
+          conversationId,
+          event: "astracalls_historico_lista_falhou",
+          error: String(err),
+        });
+      });
+    }, 1500);
+    if (typeof timer.unref === "function") timer.unref();
+    this.historicalRefreshTimers.set(conversationId, timer);
+  }
+
   /**
    * Completa nome/telefone de um participante de grupo a partir dos dados
    * que chegam nas mensagens — o WhatsApp não entrega esses campos na
@@ -1253,6 +1312,7 @@ export class InstanceManager {
         setTimeout(() => {
           void this.backfillAvatars(instanceId, organizationId);
         }, 15_000);
+        this.onConnectedHook?.(instanceId);
       }
     });
   }

@@ -96,6 +96,17 @@ export interface AstraMediaBody {
   mentions?: string[];
 }
 
+function unwrapDlqCount(body: unknown): number {
+  if (Array.isArray(body)) return body.length;
+  if (typeof body !== "object" || body === null) return 0;
+  const record = body as Record<string, unknown>;
+  for (const key of ["items", "messages", "data", "dlq"]) {
+    if (Array.isArray(record[key])) return record[key].length;
+  }
+  if (typeof record.count === "number") return record.count;
+  return 0;
+}
+
 export class AstraCallsHttpError extends Error {
   constructor(
     message: string,
@@ -174,6 +185,88 @@ export class AstraCallsClient {
 
   setWebhook(sid: string, url: string): Promise<void> {
     return this.request<void>("POST", `/api/sessions/${sid}/webhook`, { url });
+  }
+
+  /**
+   * Webhook gravado na sessão. 404/405 = imagem antiga sem o GET: quem chama
+   * registra de novo. Não loga o corpo — a URL pode carregar o segredo.
+   */
+  async getWebhook(sid: string): Promise<unknown | null> {
+    try {
+      return await this.request<unknown>("GET", `/api/sessions/${sid}/webhook`);
+    } catch (err) {
+      if (err instanceof AstraCallsHttpError && (err.status === 404 || err.status === 405)) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * Mensagens guardadas de um chat. A rota nova é
+   * `/chats/{id}/messages`; imagem antiga pode só ter
+   * `/messages?chatId=`. `raw=true` que a imagem recusa (400) é tentado de
+   * novo sem o parâmetro. 404 nas duas é "esta versão não guarda histórico".
+   */
+  async getChatMessages(
+    sid: string,
+    chatId: string,
+    query: { limit: number; offset: number; raw: boolean },
+  ): Promise<unknown> {
+    const params = new URLSearchParams({
+      limit: String(query.limit),
+      offset: String(query.offset),
+    });
+    if (query.raw) params.set("raw", "true");
+    const encoded = encodeURIComponent(chatId);
+    const primary = `/api/sessions/${sid}/chats/${encoded}/messages?${params.toString()}`;
+    const fallback = `/api/sessions/${sid}/messages?chatId=${encoded}&${params.toString()}`;
+    try {
+      return await this.request<unknown>("GET", primary);
+    } catch (err) {
+      if (!(err instanceof AstraCallsHttpError)) throw err;
+      if (err.status === 400 && query.raw) {
+        return this.getChatMessages(sid, chatId, { ...query, raw: false });
+      }
+      if (err.status === 404 || err.status === 405) {
+        try {
+          return await this.request<unknown>("GET", fallback);
+        } catch (fallbackErr) {
+          if (fallbackErr instanceof AstraCallsHttpError && fallbackErr.status === 400 && query.raw) {
+            return this.getChatMessages(sid, chatId, { ...query, raw: false });
+          }
+          if (
+            fallbackErr instanceof AstraCallsHttpError &&
+            (fallbackErr.status === 404 || fallbackErr.status === 405)
+          ) {
+            return [];
+          }
+          throw fallbackErr;
+        }
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Quantos eventos estão na fila de falha do webhook desta sessão.
+   * `null` = a imagem não tem o endpoint ou a consulta falhou (não é zero).
+   * Não devolve o conteúdo: replay automático reentregaria mensagem antiga
+   * como se fosse ao vivo e dispararia automação.
+   */
+  async countWebhookDlq(sid: string): Promise<number | null> {
+    const paths = [
+      `/api/sessions/${sid}/webhooks/dlq`,
+      `/api/sessions/${sid}/webhook/dlq`,
+    ];
+    for (const path of paths) {
+      try {
+        const body = await this.request<unknown>("GET", path);
+        return unwrapDlqCount(body);
+      } catch (err) {
+        if (err instanceof AstraCallsHttpError && (err.status === 404 || err.status === 405)) continue;
+        return null;
+      }
+    }
+    return null;
   }
 
   /** Liga/desliga a gravação de chamadas da conta (por sessão). */

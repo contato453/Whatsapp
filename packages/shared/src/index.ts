@@ -19,6 +19,7 @@ export * from "./inbox-filters.js";
 export * from "./internal-note.js";
 export * from "./mentions.js";
 export * from "./message-edit.js";
+export * from "./message-history.js";
 export * from "./message-media.js";
 export * from "./poll.js";
 export * from "./quality.js";

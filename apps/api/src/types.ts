@@ -31,4 +31,14 @@ export interface AppDeps {
   aiCipher: SecretCipher;
   /** Motor do atendimento por IA (ver services/ai/runtime). */
   aiRuntime: AiRuntime;
+  /**
+   * Segunda via de recebimento do AstraCalls. Null quando o provider é o
+   * Baileys — a rota de importar histórico responde que não está disponível.
+   */
+  astracallsInbound: {
+    importHistory(instanceId: string, options?: { days?: number; force?: boolean }): {
+      started: boolean;
+      reason?: "em_andamento";
+    };
+  } | null;
 }
