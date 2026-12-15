@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronRight,
   Clock,
+  FileText,
   Image as ImageIcon,
   Mic,
   Paperclip,
@@ -18,8 +19,11 @@ import {
 import {
   QUICK_REPLY_MANUAL_PLACEHOLDER_HINT,
   QUICK_REPLY_MEDIA_TYPE_LABELS,
+  QUICK_REPLY_MEDIA_TYPE_NOUNS,
   detectManualPlaceholders,
+  formatFileSize,
   previewQuickReplyTemplate,
+  quickReplyMediaMaxSize,
   quickReplyMediaTypeFromMime,
   quickReplyTemplateHasVariables,
   quickReplyVariableToken,
@@ -57,6 +61,7 @@ const MEDIA_ICONS: Record<QuickReplyMediaType, typeof ImageIcon> = {
   image: ImageIcon,
   audio: Mic,
   video: Video,
+  document: FileText,
 };
 
 /** Selo compacto do anexo — a lista precisa mostrar de relance que a resposta carrega mídia. */
@@ -175,8 +180,18 @@ export default function QuickRepliesPage() {
   /** Barra o arquivo errado antes do upload — a API recusaria do mesmo jeito. */
   function pickMedia(file: File | null) {
     if (!file) return;
-    if (!quickReplyMediaTypeFromMime(file.type)) {
-      setError("Anexe uma imagem, um áudio ou um vídeo");
+    const type = quickReplyMediaTypeFromMime(file.type, file.name);
+    if (!type) {
+      setError("Anexe uma imagem, um áudio, um vídeo ou um PDF");
+      return;
+    }
+    // Mesmo teto da API, antes de subir o primeiro byte: descobrir o limite
+    // só depois de enviar 60 MB é o que se quer evitar.
+    const maxSize = quickReplyMediaMaxSize(type);
+    if (file.size > maxSize) {
+      setError(
+        `“${file.name}” tem ${formatFileSize(file.size)} e o limite para ${QUICK_REPLY_MEDIA_TYPE_NOUNS[type]} é ${formatFileSize(maxSize)}`,
+      );
       return;
     }
     setError(null);
@@ -597,14 +612,14 @@ export default function QuickRepliesPage() {
               </p>
             </div>
           )}
-          <Field label="Mídia (opcional — imagem, áudio ou vídeo)">
+          <Field label="Mídia (opcional — imagem, áudio, vídeo ou PDF)">
             {(() => {
               // Ordem de exibição: arquivo recém-escolhido vence a mídia já
               // salva; removida, volta o botão de anexar.
               const existingMedia =
                 editing !== "new" && !mediaRemoved ? editing?.media ?? null : null;
               if (mediaFile) {
-                const pickedType = quickReplyMediaTypeFromMime(mediaFile.type);
+                const pickedType = quickReplyMediaTypeFromMime(mediaFile.type, mediaFile.name);
                 return (
                   <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
                     {pickedType && <MediaBadge type={pickedType} />}
@@ -653,7 +668,7 @@ export default function QuickRepliesPage() {
             <input
               ref={mediaInputRef}
               type="file"
-              accept="image/*,audio/*,video/*"
+              accept="image/*,audio/*,video/*,application/pdf,.pdf"
               className="hidden"
               onChange={(event) => {
                 pickMedia(event.target.files?.[0] ?? null);
@@ -662,8 +677,10 @@ export default function QuickRepliesPage() {
             />
           </Field>
           <p className="text-xs text-slate-400">
-            A mídia sai junto com o texto ao usar o atalho na conversa. Em imagem e vídeo o texto
-            vira a legenda; em áudio, ele é enviado como mensagem logo em seguida.
+            A mídia sai junto com o texto ao usar o atalho na conversa. Em imagem, vídeo e PDF o
+            texto vira a legenda; em áudio, ele é enviado como mensagem logo em seguida. PDF vai
+            até {formatFileSize(quickReplyMediaMaxSize("document"))}; imagem, áudio e vídeo até{" "}
+            {formatFileSize(quickReplyMediaMaxSize("image"))}.
           </p>
           {error && <p className="text-sm text-red-600">{error}</p>}
           <Button

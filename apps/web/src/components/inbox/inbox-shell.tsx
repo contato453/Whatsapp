@@ -24,6 +24,7 @@ import {
 import {
   AZEVEDO_OS_SOURCE,
   QUICK_REPLY_MEDIA_TYPE_LABELS,
+  QUICK_REPLY_MEDIA_TYPE_NOUNS,
   RealtimeEvents,
   sortWithPinnedFirst,
   type AiSessionPayload,
@@ -2237,7 +2238,7 @@ export function InboxShell({ conversationId }: { conversationId?: string }) {
                   <div className="min-w-0 flex-1">
                     <p className="text-[11px] font-semibold text-slate-700">
                       {sending
-                        ? `Enviando ${QUICK_REPLY_MEDIA_TYPE_LABELS[quickReplyMedia.media.type].toLowerCase()}... aguarde`
+                        ? `Enviando ${QUICK_REPLY_MEDIA_TYPE_NOUNS[quickReplyMedia.media.type]}... aguarde`
                         : `${QUICK_REPLY_MEDIA_TYPE_LABELS[quickReplyMedia.media.type]} da resposta /${quickReplyMedia.shortcut}`}
                     </p>
                     <p className="truncate text-xs text-slate-500">
@@ -2317,7 +2318,7 @@ export function InboxShell({ conversationId }: { conversationId?: string }) {
                         {reply.media && (
                           <span
                             className="ml-1.5 inline-flex items-center gap-0.5 font-normal text-slate-400"
-                            title={`Envia ${QUICK_REPLY_MEDIA_TYPE_LABELS[reply.media.type].toLowerCase()} junto`}
+                            title={`Envia ${QUICK_REPLY_MEDIA_TYPE_NOUNS[reply.media.type]} junto`}
                           >
                             <Paperclip className="h-3 w-3" />
                             {QUICK_REPLY_MEDIA_TYPE_LABELS[reply.media.type]}

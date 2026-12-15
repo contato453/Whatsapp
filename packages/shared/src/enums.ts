@@ -1,3 +1,5 @@
+import { DEFAULT_MEDIA_MAX_SIZE } from "./attachments.js";
+
 /**
  * Enums compartilhados entre backend, frontend e provider de WhatsApp.
  * Espelham os enums do banco (Prisma) — a fonte de verdade do domínio.
@@ -301,34 +303,77 @@ export const ALL_USERS_ASSIGNEE_LABEL = "@todos";
 export const ALL_USERS_ASSIGNEE_HINT = "Aparece para todo o departamento, sem dono fixo";
 
 /**
- * Mídia anexável a uma resposta rápida: só imagem, áudio e vídeo. Documento
- * fica de fora de propósito — resposta rápida é conteúdo padronizado de
- * atendimento, não repositório de arquivos; boleto e contrato variam por
- * cliente e continuam indo pelo clipe do composer.
+ * Mídia anexável a uma resposta rápida: imagem, áudio, vídeo e PDF. O PDF
+ * entrou depois (dezembro de 2026) porque o escritório manda o MESMO material
+ * para muitos clientes — o guia de uma mudança na lei, a cartilha do 13º — e
+ * anexá-lo pelo clipe a cada conversa era o que a resposta rápida existe para
+ * evitar. Só PDF, e não "qualquer documento": planilha e Word variam por
+ * cliente e são editáveis do lado de lá, e a resposta rápida continua sendo
+ * conteúdo padronizado de atendimento, não repositório de arquivos. Boleto e
+ * contrato seguem pelo clipe do composer.
  */
-export const QUICK_REPLY_MEDIA_TYPES = ["image", "audio", "video"] as const;
+export const QUICK_REPLY_MEDIA_TYPES = ["image", "audio", "video", "document"] as const;
 export type QuickReplyMediaType = (typeof QUICK_REPLY_MEDIA_TYPES)[number];
 
 export const QUICK_REPLY_MEDIA_TYPE_LABELS: Record<QuickReplyMediaType, string> = {
   image: "Imagem",
   audio: "Áudio",
   video: "Vídeo",
+  document: "PDF",
 };
+
+/**
+ * O mesmo tipo no meio da frase ("Enviando vídeo...", "limite para PDF").
+ * Existe porque `LABELS[tipo].toLowerCase()` escreveria "pdf", sigla em
+ * minúscula numa tela em português.
+ */
+export const QUICK_REPLY_MEDIA_TYPE_NOUNS: Record<QuickReplyMediaType, string> = {
+  image: "imagem",
+  audio: "áudio",
+  video: "vídeo",
+  document: "PDF",
+};
+
+/**
+ * Teto do PDF da resposta rápida: 50 MB. É maior que o teto geral de mídia
+ * (`DEFAULT_MEDIA_MAX_SIZE`, 25 MB) de propósito e SÓ para o PDF: guia com
+ * imagens passa fácil dos 25, e o WhatsApp aceita documento muito maior que
+ * isso. Imagem, áudio e vídeo continuam no teto geral — o WhatsApp recomprime
+ * ou recusa mídia grande, e soltar o teto delas faria o atalho falhar só na
+ * hora do envio, com o cliente esperando.
+ */
+export const QUICK_REPLY_DOCUMENT_MAX_SIZE = 50 * 1024 * 1024;
 
 /**
  * Deduz o tipo pelo mime type; null significa "não pode ser anexado". Vive
  * no shared porque a mesma decisão vale nas duas pontas: a API recusa o
  * upload e a tela recusa o arquivo antes mesmo de enviar.
+ *
+ * O nome do arquivo é a segunda pista, só para o PDF: o Windows às vezes
+ * entrega o PDF ao navegador sem mime type (ou como "application/octet-stream"),
+ * e recusar um PDF de verdade por isso seria inexplicável para quem anexou.
  */
 export function quickReplyMediaTypeFromMime(
   mimeType: string | null | undefined,
+  filename?: string | null,
 ): QuickReplyMediaType | null {
   // "audio/ogg; codecs=opus" precisa contar como áudio: só a base decide.
   const base = (mimeType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
   if (base.startsWith("image/")) return "image";
   if (base.startsWith("audio/")) return "audio";
   if (base.startsWith("video/")) return "video";
+  if (base === "application/pdf") return "document";
+  const genericMime = base === "" || base === "application/octet-stream";
+  if (genericMime && /\.pdf$/i.test((filename ?? "").trim())) return "document";
   return null;
+}
+
+/** Teto de tamanho do anexo da resposta rápida, pelo tipo. */
+export function quickReplyMediaMaxSize(
+  type: QuickReplyMediaType,
+  generalMaxSize: number = DEFAULT_MEDIA_MAX_SIZE,
+): number {
+  return type === "document" ? Math.max(QUICK_REPLY_DOCUMENT_MAX_SIZE, generalMaxSize) : generalMaxSize;
 }
 
 /**

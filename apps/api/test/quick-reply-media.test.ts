@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { departmentResourceAppliesTo, quickReplyMediaTypeFromMime } from "@azvchat/shared";
+import {
+  DEFAULT_MEDIA_MAX_SIZE,
+  QUICK_REPLY_DOCUMENT_MAX_SIZE,
+  departmentResourceAppliesTo,
+  quickReplyMediaMaxSize,
+  quickReplyMediaTypeFromMime,
+} from "@azvchat/shared";
 import type { QuickReply } from "@azvchat/database";
 import { serializeQuickReply } from "../src/lib/serialize.js";
 
@@ -25,9 +31,27 @@ describe("quickReplyMediaTypeFromMime", () => {
     expect(quickReplyMediaTypeFromMime("IMAGE/PNG")).toBe("image");
   });
 
-  it("recusa documento: resposta rápida não é repositório de arquivos", () => {
-    expect(quickReplyMediaTypeFromMime("application/pdf")).toBeNull();
+  it("aceita PDF como documento", () => {
+    expect(quickReplyMediaTypeFromMime("application/pdf")).toBe("document");
+    expect(quickReplyMediaTypeFromMime("APPLICATION/PDF")).toBe("document");
+  });
+
+  it("PDF sem mime type é reconhecido pelo nome do arquivo", () => {
+    // O Windows às vezes entrega o PDF sem mime (ou com o genérico).
+    expect(quickReplyMediaTypeFromMime("", "Guia 13º.pdf")).toBe("document");
+    expect(quickReplyMediaTypeFromMime("application/octet-stream", "guia.PDF")).toBe("document");
+    // O nome só desempata o mime genérico: não transforma outro tipo em PDF.
+    expect(quickReplyMediaTypeFromMime("text/plain", "guia.pdf")).toBeNull();
+  });
+
+  it("recusa os outros documentos: resposta rápida não é repositório de arquivos", () => {
     expect(quickReplyMediaTypeFromMime("application/octet-stream")).toBeNull();
+    expect(quickReplyMediaTypeFromMime("application/octet-stream", "planilha.xlsx")).toBeNull();
+    expect(
+      quickReplyMediaTypeFromMime(
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      ),
+    ).toBeNull();
     expect(quickReplyMediaTypeFromMime("text/plain")).toBeNull();
   });
 
@@ -35,6 +59,20 @@ describe("quickReplyMediaTypeFromMime", () => {
     expect(quickReplyMediaTypeFromMime(null)).toBeNull();
     expect(quickReplyMediaTypeFromMime(undefined)).toBeNull();
     expect(quickReplyMediaTypeFromMime("")).toBeNull();
+  });
+});
+
+describe("quickReplyMediaMaxSize", () => {
+  it("PDF vai até 50 MB; imagem, áudio e vídeo ficam no teto geral", () => {
+    expect(QUICK_REPLY_DOCUMENT_MAX_SIZE).toBe(50 * 1024 * 1024);
+    expect(quickReplyMediaMaxSize("document")).toBe(QUICK_REPLY_DOCUMENT_MAX_SIZE);
+    expect(quickReplyMediaMaxSize("video")).toBe(DEFAULT_MEDIA_MAX_SIZE);
+    expect(quickReplyMediaMaxSize("image", 10 * 1024 * 1024)).toBe(10 * 1024 * 1024);
+  });
+
+  it("teto geral maior que 50 MB vale também para o PDF", () => {
+    // O PDF nunca pode ficar MENOR que a mídia comum só por ter teto próprio.
+    expect(quickReplyMediaMaxSize("document", 80 * 1024 * 1024)).toBe(80 * 1024 * 1024);
   });
 });
 
@@ -82,9 +120,28 @@ describe("serializeQuickReply — bloco de mídia", () => {
 
   it("mime que deixou de ser válido não derruba a resposta: sai media: null", () => {
     const serialized = serializeQuickReply(
-      buildReply({ mediaUrl: "chave", mediaMimeType: "application/pdf" }),
+      buildReply({
+        mediaUrl: "chave",
+        mediaMimeType: "application/vnd.ms-excel",
+        mediaFilename: "planilha.xls",
+      }),
     );
     expect(serialized.media).toBeNull();
+  });
+
+  it("PDF anexado sai como documento", () => {
+    const serialized = serializeQuickReply(
+      buildReply({
+        mediaUrl: "quick-replies-org-1/123-abc.pdf",
+        mediaMimeType: "application/pdf",
+        mediaFilename: "Guia escala 6x1.pdf",
+      }),
+    );
+    expect(serialized.media).toEqual({
+      type: "document",
+      mimeType: "application/pdf",
+      filename: "Guia escala 6x1.pdf",
+    });
   });
 });
 

@@ -1,6 +1,9 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
+  QUICK_REPLY_MEDIA_TYPE_NOUNS,
+  formatFileSize,
+  quickReplyMediaMaxSize,
   quickReplyMediaTypeFromMime,
   unknownQuickReplyVariables,
   unknownQuickReplyVariablesMessage,
@@ -289,20 +292,51 @@ export async function quickReplyRoutes(app: FastifyInstance, deps: AppDeps): Pro
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     await findManageableOr404(id, request.user);
 
-    const file = await request.file();
+    // O teto do plugin (`MEDIA_MAX_SIZE`) é o geral da API; aqui ele sobe até o
+    // do PDF, e o teto POR TIPO é conferido logo abaixo, já com o tipo em mãos.
+    // Sem subir o limite da leitura, o PDF de 40 MB seria cortado no meio do
+    // stream antes de a regra do tipo ter chance de valer.
+    const uploadLimit = quickReplyMediaMaxSize("document", deps.config.MEDIA_MAX_SIZE);
+    const file = await request.file({ limits: { fileSize: uploadLimit } });
     if (!file) {
       throw new AppError("Arquivo é obrigatório", 400, "file_required");
     }
-    let buffer = await file.toBuffer();
-    // A base do mime decide o tipo; documento fica de fora de propósito —
+    let buffer: Buffer;
+    try {
+      buffer = await file.toBuffer();
+    } catch (error) {
+      // O plugin corta o stream no teto e lança em inglês ("request file too
+      // large"); quem anexou precisa ler o limite em números, em português.
+      if ((error as { code?: string }).code === "FST_REQ_FILE_TOO_LARGE") {
+        throw new AppError(
+          `O arquivo passa do limite de ${formatFileSize(uploadLimit)} (PDF) ou ${formatFileSize(deps.config.MEDIA_MAX_SIZE)} (imagem, áudio e vídeo)`,
+          413,
+          "file_too_large",
+        );
+      }
+      throw error;
+    }
+    // A base do mime decide o tipo; o nome do arquivo só desempata o PDF que
+    // chega sem mime type. Planilha, Word e afins ficam de fora de propósito —
     // resposta rápida é conteúdo padronizado, não repositório de arquivos.
-    let mimeType = file.mimetype || "application/octet-stream";
-    const mediaType = quickReplyMediaTypeFromMime(mimeType);
+    const mediaType = quickReplyMediaTypeFromMime(file.mimetype, file.filename);
     if (!mediaType) {
       throw new AppError(
-        "Anexe uma imagem, um áudio ou um vídeo",
+        "Anexe uma imagem, um áudio, um vídeo ou um PDF",
         400,
         "unsupported_media_type",
+      );
+    }
+    // O PDF guarda o mime certo mesmo quando o navegador mandou o genérico: é
+    // ele que o envio usa para decidir o tipo da mensagem.
+    let mimeType =
+      mediaType === "document" ? "application/pdf" : file.mimetype || "application/octet-stream";
+    const maxSize = quickReplyMediaMaxSize(mediaType, deps.config.MEDIA_MAX_SIZE);
+    if (buffer.length > maxSize) {
+      throw new AppError(
+        `O arquivo tem ${formatFileSize(buffer.length)} e o limite para ${QUICK_REPLY_MEDIA_TYPE_NOUNS[mediaType]} é ${formatFileSize(maxSize)}`,
+        413,
+        "file_too_large",
       );
     }
 

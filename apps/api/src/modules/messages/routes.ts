@@ -1143,7 +1143,7 @@ export async function messageRoutes(app: FastifyInstance, deps: AppDeps): Promis
         },
         include: { departments: true },
       });
-      const mediaType = quickReplyMediaTypeFromMime(quickReply?.mediaMimeType);
+      const mediaType = quickReplyMediaTypeFromMime(quickReply?.mediaMimeType, quickReply?.mediaFilename);
       if (!quickReply?.mediaUrl || !mediaType) throw new NotFoundError("Mídia");
       if (
         !departmentResourceAppliesTo(
