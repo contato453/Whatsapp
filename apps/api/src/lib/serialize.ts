@@ -226,7 +226,7 @@ export function serializeTag(tag: Tag & { departments?: DepartmentLink[] }) {
 
 export function serializeQuickReply(reply: QuickReply & { departments?: DepartmentLink[] }) {
   // O tipo sai derivado do mime, nunca gravado: uma fonte só de decisão.
-  const mediaType = quickReplyMediaTypeFromMime(reply.mediaMimeType);
+  const mediaType = quickReplyMediaTypeFromMime(reply.mediaMimeType, reply.mediaFilename);
   return {
     id: reply.id,
     shortcut: reply.shortcut,

@@ -84,7 +84,7 @@ Scripts raiz: `pnpm dev` (api 4000 + web 3000), `pnpm lint`, `pnpm typecheck`,
 | **Responsável** | `Conversation.assignedUserId` — quem assumiu o atendimento. |
 | **Nota interna** | `InternalNote` — texto que aparece intercalado no chat, **nunca vai para o WhatsApp**. |
 | **Etiqueta** | `Tag` — rótulo da conversa. Vale para todos (`isGeneral`) ou para vários departamentos (N:N). |
-| **Resposta rápida** | `QuickReply` — texto disparado por `/atalho` no composer, com mídia opcional (imagem, áudio ou vídeo) que sai junto e com **variáveis** (`{{empresa.cnpj}}`) resolvidas na inserção. |
+| **Resposta rápida** | `QuickReply` — texto disparado por `/atalho` no composer, com mídia opcional (imagem, áudio, vídeo ou PDF) que sai junto e com **variáveis** (`{{empresa.cnpj}}`) resolvidas na inserção. |
 | **Participante** | `GroupParticipant` — quem está no grupo, com nome, telefone, foto e flag de admin. |
 | **`externalId` / `externalChatId` / JID** | Identificador do WhatsApp (ex.: `5511999@s.whatsapp.net`, `...@g.us`, `...@lid`). |
 | **LID** | Identificador anônimo novo do WhatsApp. `packages/whatsapp/src/qrcode/normalize.ts` cuida disso; número de LID **não** é telefone e não deve ser exibido como tal. |
@@ -618,8 +618,9 @@ POST   /messages/:id/pin                  POST /messages/:id/unpin
 GET    /tags                POST /tags            PATCH|DELETE /tags/:id
 GET    /quick-replies       POST /quick-replies   PATCH|DELETE /quick-replies/:id
 POST   /quick-replies/:id/media   DELETE /quick-replies/:id/media   GET /quick-replies/:id/media
-       (anexo da resposta rápida — só imagem, áudio ou vídeo, decidido por
-        `quickReplyMediaTypeFromMime` no shared; upload/remoção exigem poder
+       (anexo da resposta rápida — só imagem, áudio, vídeo ou PDF, decidido por
+        `quickReplyMediaTypeFromMime` no shared; PDF até 50 MB, o resto no teto
+        geral de mídia (`quickReplyMediaMaxSize`); upload/remoção exigem poder
         gerenciar a resposta, o download segue o recorte de leitura)
 POST   /quick-replies/:id/used
        (marca `lastUsedAt` — o composer chama depois que a mensagem SAIU; vale o
@@ -1814,16 +1815,24 @@ nível?" por igualdade é um lugar onde o papel novo perde acesso em silêncio (
   o marcador e oferece a variável correspondente; quem decide é quem cadastra.
 - **Mídia de resposta rápida**: `QuickReply.mediaUrl` é chave do `MediaStorage` (diretório
   `quick-replies-<organizationId>`, sem vínculo com número) e **nunca sai da API** — o
-  binário vem por `GET /quick-replies/:id/media`, autenticado. Só imagem, áudio e vídeo
-  (`quickReplyMediaTypeFromMime`, no shared, é a fonte única — API e tela recusam com a
-  mesma regra; documento fica de fora de propósito). **O envio pelo composer é
+  binário vem por `GET /quick-replies/:id/media`, autenticado. Só imagem, áudio, vídeo e
+  **PDF** (`quickReplyMediaTypeFromMime`, no shared, é a fonte única — API e tela recusam
+  com a mesma regra). O PDF entrou em dezembro de 2026 para o material que vai igual para
+  muitos clientes (guia de mudança na lei, cartilha); planilha, Word e outros documentos
+  continuam fora de propósito, porque variam por cliente e seguem pelo clipe. PDF que o
+  navegador manda sem mime type é reconhecido pelo NOME e gravado como `application/pdf`.
+  **Teto por tipo** (`quickReplyMediaMaxSize`): PDF até `QUICK_REPLY_DOCUMENT_MAX_SIZE`
+  (50 MB), imagem/áudio/vídeo no teto geral (`MEDIA_MAX_SIZE`) — o WhatsApp recomprime ou
+  recusa mídia grande, e documento ele aceita. Por isso a rota de upload sobe o limite do
+  `@fastify/multipart` SÓ para ela (`request.file({ limits })`) e confere o tipo depois;
+  sem subir, o stream do PDF seria cortado no teto geral antes de a regra valer. **O envio pelo composer é
   servidor-a-servidor**: `POST /conversations/:id/quick-reply-media` manda o arquivo direto
   do storage da API (do navegador sai só JSON) — baixar o binário na tela para subir de
   volta dobrava a transferência e fazia vídeo grande parecer travado; o chip do composer
   vira "Enviando..." com spinner durante a espera. A mensagem gravada **reutiliza a chave
   do storage** (o arquivo nunca é apagado, então a chave não fica órfã), a rota valida com
   `departmentResourceAppliesTo` (shared, a mesma régua da tela) e marca `lastUsedAt` ali
-  mesmo. Imagem e vídeo levam o texto como **legenda**; áudio não tem legenda no WhatsApp,
+  mesmo. Imagem, vídeo e PDF levam o texto como **legenda**; áudio não tem legenda no WhatsApp,
   então o texto sai como **mensagem separada** logo em seguida — legenda em áudio mostraria
   na Inbox um texto que o cliente nunca recebeu.
 - **Dashboard: o período filtra por atividade e o status agrupa.** Cada card conta conversa
@@ -2562,7 +2571,7 @@ marcação de participantes com `@` em grupo, com `@todos` e nome exibido no lug
 número (enviadas e recebidas); edição de participante valendo para a PESSOA inteira
 (nome e papel corrigidos uma vez aparecem em todos os grupos dela e na conversa
 individual, com aviso da contagem antes de salvar);
-respostas rápidas com `/`, inclusive com mídia anexada (imagem, áudio ou vídeo) que sai
+respostas rápidas com `/`, inclusive com mídia anexada (imagem, áudio, vídeo ou PDF de até 50 MB) que sai
 junto com o texto e com variáveis de empresa, links de solicitação do Azevedo-OS, conversa, atendente e data preenchidas na
 inserção (o que não resolve fica destacado no composer, e avisa antes de enviar); mídia ampliada em tela cheia com navegação por teclado e download;
 botão de baixar em documento recebido; download do áudio da conversa (recebido e enviado) em MP3 por padrão, com o original no menu secundário, nome de arquivo legível e conversão guardada para não repetir; arrastar arquivo para a conversa e colar com Ctrl+V,
