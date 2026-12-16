@@ -74,7 +74,8 @@ import {
   saveInboxFilters,
   type InboxFilters,
 } from "@/lib/inbox-filters";
-import { cn, formatDateTime, formatDayLabel } from "@/lib/utils";
+import { cn, formatDayLabel } from "@/lib/utils";
+import { ChatSearchResults } from "./chat-search-results";
 import type {
   CompanyFilterStateDto,
   UserDirectoryDto,
@@ -2009,27 +2010,11 @@ export function InboxShell({ conversationId }: { conversationId?: string }) {
                 </div>
                 {chatResults && (
                   <div className="thin-scroll mt-2 max-h-56 space-y-1 overflow-y-auto">
-                    {chatResults.length === 0 ? (
-                      <p className="py-2 text-center text-xs text-slate-400">
-                        Nenhuma mensagem encontrada.
-                      </p>
-                    ) : (
-                      chatResults.map((result) => (
-                        <button
-                          key={result.id}
-                          onClick={() => void jumpToMessage(result)}
-                          className="block w-full rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-50"
-                        >
-                          <p className="text-[11px] font-medium text-slate-500">
-                            {result.senderName ?? (result.direction === "outbound" ? "Você" : "Cliente")}{" "}
-                            · {formatDateTime(result.timestamp)}
-                          </p>
-                          <p className="truncate text-xs text-slate-700">
-                            {result.content ?? `[${result.type}]`}
-                          </p>
-                        </button>
-                      ))
-                    )}
+                    <ChatSearchResults
+                      results={chatResults}
+                      term={chatSearch.trim()}
+                      onSelect={(message) => void jumpToMessage(message)}
+                    />
                   </div>
                 )}
               </div>

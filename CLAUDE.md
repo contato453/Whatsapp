@@ -1358,6 +1358,14 @@ nome técnico no código e neste documento.
   `outboundMediaTypeFromMime`, que decide `image|audio|video|document` — **nenhum arquivo é
   recusado por tipo**, o que não é mídia vira documento. Pasta, arquivo de 0 KB e acima do
   limite são barrados **na prévia**, com o limite em números, antes de subir um byte.
+- **Busca dentro da conversa** (`components/inbox/chat-search-results.tsx` + regra pura em
+  `src/lib/chat-search.ts`): cada resultado mostra um trecho CENTRADO no termo, destacado em
+  verde, e passar o mouse ou chegar pelo Tab abre a mensagem INTEIRA num balão (quebras de
+  linha mantidas, largura limitada, rolagem própria). Pedido da equipe: a mesma cobrança vai
+  para várias empresas com o mesmo começo de frase, e o que diferencia uma da outra fica no
+  meio ou no fim. A API já devolvia o texto inteiro; o corte era só CSS. O balão vai num
+  portal com posição fixa porque a lista tem rolagem própria e o cortaria. O destaque ignora
+  acento e maiúscula; a busca do banco ignora só maiúscula.
 - **Mídia de mensagem nunca é apontada por `src`/`href` direto**: a rota exige o header
   Authorization, então tudo passa por `fetchMediaBlobUrl` (`lib/api.ts`) — fetch
   autenticado + blob temporário, revogado por quem consome. O download (bolha de
