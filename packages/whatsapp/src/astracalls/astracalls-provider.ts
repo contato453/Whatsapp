@@ -144,6 +144,12 @@ export class AstraCallsProvider implements WhatsAppProvider {
   private webhookMissingLogged = false;
   /** Última quantidade vista na DLQ, para não avisar a mesma fila a cada volta. */
   private readonly lastDlqCount = new Map<string, number>();
+  /**
+   * Último evento que o webhook entregou, por instância. A rota do webhook é
+   * silenciosa no log (a URL leva o segredo), então sem isto não havia como
+   * saber, de fora, se ele estava chegando. Memória: reinicia com o processo.
+   */
+  private readonly webhookSeenAt = new Map<string, number>();
 
   /**
    * Conversa de onde partiu cada chamada que NÓS discamos (callId → chat e
@@ -964,6 +970,12 @@ export class AstraCallsProvider implements WhatsAppProvider {
     void this.handleWebhookAsync(payload);
   }
 
+  /** Último evento entregue pelo webhook desta instância, desde que a API subiu. */
+  lastWebhookAt(instanceId: string): Date | null {
+    const at = this.webhookSeenAt.get(instanceId);
+    return at != null ? new Date(at) : null;
+  }
+
   private async handleWebhookAsync(payload: unknown): Promise<void> {
     try {
       await this.mapping.preload();
@@ -981,6 +993,9 @@ export class AstraCallsProvider implements WhatsAppProvider {
       this.logger.warn({ sid, event: "astracalls_webhook_unknown_session", type: event });
       return;
     }
+    // Entrega AO VIVO (webhook, ou o SSE se um dia espelhar mensagens). A
+    // releitura não passa por aqui, então não finge que o webhook está vivo.
+    this.webhookSeenAt.set(instanceId, Date.now());
     try {
       switch (event) {
         case "message": {

@@ -40,5 +40,11 @@ export interface AppDeps {
       started: boolean;
       reason?: "em_andamento";
     };
+    /** Último webhook e última recuperação ao vivo (tela de Conexões). */
+    health(instanceId: string): {
+      lastWebhookAt: Date | null;
+      recoveredLiveAt: Date | null;
+      recoveredLiveCount: number;
+    };
   } | null;
 }

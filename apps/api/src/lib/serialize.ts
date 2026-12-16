@@ -153,7 +153,10 @@ export function serializeUserWithAccess(
 
 export function serializeInstance(
   instance: WhatsAppInstance,
-  extra?: { lastInboundAt?: Date | null },
+  extra?: {
+    lastInboundAt?: Date | null;
+    inbound?: { lastWebhookAt: Date | null; recoveredLiveAt: Date | null; recoveredLiveCount: number } | null;
+  },
 ) {
   return {
     id: instance.id,
@@ -173,6 +176,18 @@ export function serializeInstance(
      * diz se o recebimento parou; este horário diz.
      */
     lastInboundAt: extra?.lastInboundAt ? extra.lastInboundAt.toISOString() : null,
+    /**
+     * Saúde do recebimento do AstraCalls. Nulo no Baileys. `recoveredLiveAt`
+     * preenchido = nos últimos 30 minutos a releitura achou mensagem recente
+     * que o webhook não entregou, ou seja, mensagens chegando com atraso.
+     */
+    inbound: extra?.inbound
+      ? {
+          lastWebhookAt: extra.inbound.lastWebhookAt?.toISOString() ?? null,
+          recoveredLiveAt: extra.inbound.recoveredLiveAt?.toISOString() ?? null,
+          recoveredLiveCount: extra.inbound.recoveredLiveCount,
+        }
+      : null,
     createdAt: instance.createdAt.toISOString(),
   };
 }
