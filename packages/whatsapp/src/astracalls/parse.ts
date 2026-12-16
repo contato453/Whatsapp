@@ -213,6 +213,39 @@ export function extractEditedText(data: Record<string, unknown>): string {
   return (raw ? findMessageText(raw) : null) ?? "";
 }
 
+/** Edição feita pelo cliente, já no formato do evento `message-edited`. */
+export interface AstraEditEvent {
+  instanceId: string;
+  externalChatId: string;
+  targetExternalMessageId: string;
+  newText: string;
+  editedAt: Date;
+}
+
+/**
+ * Lê uma edição do formato do AstraCalls: o registro `message` com
+ * `edited`/`editedId`, que aponta para a mensagem ORIGINAL. Serve ao webhook
+ * e à leitura das mensagens guardadas (`pullStoredMessages`), para os dois
+ * reconhecerem a edição do mesmo jeito. Devolve null quando o registro não é
+ * edição ou não diz qual mensagem editou.
+ */
+export function parseAstraEdit(
+  instanceId: string,
+  data: Record<string, unknown>,
+): AstraEditEvent | null {
+  if (!asBool(data.edited)) return null;
+  const chat = asString(data.chat);
+  const editedId = asString(data.editedId);
+  if (!chat || !editedId) return null;
+  return {
+    instanceId,
+    externalChatId: normalizeJid(chat),
+    targetExternalMessageId: editedId,
+    newText: extractEditedText(data),
+    editedAt: astraTimestampToDate(asNumber(data.timestamp)),
+  };
+}
+
 /**
  * Acha o `contextInfo` da mensagem `raw` do whatsmeow. Ele mora dentro do
  * sub-objeto do tipo (extendedTextMessage, imageMessage, ...), não no topo —

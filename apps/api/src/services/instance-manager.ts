@@ -607,54 +607,7 @@ export class InstanceManager {
     // chega pelos dois canais do Baileys e pode repetir — `applyEdit`
     // devolve null quando não há o que fazer, e aí nada é publicado.
     this.provider.on("message-edited", (event) => {
-      void this.withOrg(event.instanceId, async (organizationId) => {
-        const result = await this.ingest.applyEdit({
-          instanceId: event.instanceId,
-          externalChatId: event.externalChatId,
-          targetExternalMessageId: event.targetExternalMessageId,
-          newContent: event.newText,
-          editedAt: event.editedAt,
-        });
-        if (!result) return;
-        this.io
-          .to(conversationAudience(organizationId, result.conversation))
-          .emit(RealtimeEvents.MessageUpdated, serializeMessage(result.message));
-        // Mensagem fixada mostra o conteúdo na própria faixa: sem isto, a
-        // edição do cliente ficaria invisível ali até alguém recarregar.
-        const refreshedByEdit = await pinnedItemsIfMessagePinned(
-          this.prisma,
-          result.conversation.id,
-          result.message.id,
-        );
-        if (refreshedByEdit) {
-          this.io
-            .to(conversationAudience(organizationId, result.conversation))
-            .emit(RealtimeEvents.PinnedItems, {
-              conversationId: result.conversation.id,
-              items: serializePinnedItems(refreshedByEdit),
-            });
-        }
-        // A prévia da lista pode ter mudado junto: quem está com a Inbox
-        // aberta precisa ver a linha acompanhar o texto novo.
-        const conversation = await this.prisma.conversation.findUnique({
-          where: { id: result.conversation.id },
-          include: {
-            assignedUser: true,
-            department: true,
-            instance: true,
-            tags: { include: { tag: true } },
-          },
-        });
-        if (!conversation) return;
-        const personName = await resolveConversationPersonName(
-          this.prisma,
-          organizationId,
-          conversation,
-        );
-        this.io
-          .to(conversationAudience(organizationId, conversation))
-          .emit(RealtimeEvents.ConversationUpdated, serializeConversation(conversation, personName));
-      });
+      void this.acceptProviderEdit(event);
     });
 
     /**
@@ -876,6 +829,69 @@ export class InstanceManager {
    * AstraCalls). Devolve se a linha é nova: o verificador só avisa quando
    * recuperou algo que o webhook não tinha entregue.
    */
+  /**
+   * Aplica uma edição feita pelo cliente e publica o resultado. Vem do evento
+   * `message-edited` (ao vivo) e da recuperação do AstraCalls, que espera
+   * cada edição terminar antes da próxima: duas edições da mesma mensagem em
+   * paralelo poderiam gravar fora de ordem.
+   */
+  async acceptProviderEdit(event: {
+    instanceId: string;
+    externalChatId: string;
+    targetExternalMessageId: string;
+    newText: string;
+    editedAt: Date | null;
+  }): Promise<void> {
+    await this.withOrg(event.instanceId, async (organizationId) => {
+      const result = await this.ingest.applyEdit({
+        instanceId: event.instanceId,
+        externalChatId: event.externalChatId,
+        targetExternalMessageId: event.targetExternalMessageId,
+        newContent: event.newText,
+        editedAt: event.editedAt,
+      });
+      if (!result) return;
+      this.io
+        .to(conversationAudience(organizationId, result.conversation))
+        .emit(RealtimeEvents.MessageUpdated, serializeMessage(result.message));
+      // Mensagem fixada mostra o conteúdo na própria faixa: sem isto, a
+      // edição do cliente ficaria invisível ali até alguém recarregar.
+      const refreshedByEdit = await pinnedItemsIfMessagePinned(
+        this.prisma,
+        result.conversation.id,
+        result.message.id,
+      );
+      if (refreshedByEdit) {
+        this.io
+          .to(conversationAudience(organizationId, result.conversation))
+          .emit(RealtimeEvents.PinnedItems, {
+            conversationId: result.conversation.id,
+            items: serializePinnedItems(refreshedByEdit),
+          });
+      }
+      // A prévia da lista pode ter mudado junto: quem está com a Inbox
+      // aberta precisa ver a linha acompanhar o texto novo.
+      const conversation = await this.prisma.conversation.findUnique({
+        where: { id: result.conversation.id },
+        include: {
+          assignedUser: true,
+          department: true,
+          instance: true,
+          tags: { include: { tag: true } },
+        },
+      });
+      if (!conversation) return;
+      const personName = await resolveConversationPersonName(
+        this.prisma,
+        organizationId,
+        conversation,
+      );
+      this.io
+        .to(conversationAudience(organizationId, conversation))
+        .emit(RealtimeEvents.ConversationUpdated, serializeConversation(conversation, personName));
+    });
+  }
+
   async acceptProviderMessage(message: NormalizedMessage): Promise<boolean> {
     let created = false;
     await this.withOrg(message.instanceId, async (organizationId) => {

@@ -42,12 +42,13 @@ import {
   asRecord,
   asString,
   astraTimestampToDate,
-  extractEditedText,
   messageTypeFromAstra,
   interpretAstraNumberCheck,
   normalizeJid,
+  parseAstraEdit,
   parseInboundMessage,
   phoneFromJid,
+  type AstraEditEvent,
 } from "./parse.js";
 
 export interface AstraCallsProviderOptions {
@@ -828,13 +829,13 @@ export class AstraCallsProvider implements WhatsAppProvider {
   async pullStoredMessages(
     instanceId: string,
     opts: { since: Date; now?: Date; liveWindowMs: number; maxChats: number; maxPages: number },
-  ): Promise<{ messages: NormalizedMessage[]; truncated: boolean }> {
+  ): Promise<{ messages: NormalizedMessage[]; edits: AstraEditEvent[]; truncated: boolean }> {
     let sid: string;
     try {
       sid = await this.requireSid(instanceId);
     } catch (err) {
       this.logger.warn({ instanceId, event: "astracalls_sem_sessao", error: String(err) });
-      return { messages: [], truncated: false };
+      return { messages: [], edits: [], truncated: false };
     }
     const sinceMs = opts.since.getTime();
     const nowMs = (opts.now ?? new Date()).getTime();
@@ -843,7 +844,7 @@ export class AstraCallsProvider implements WhatsAppProvider {
       rawChats = await this.client.getChats(sid);
     } catch (err) {
       this.logger.warn({ instanceId, event: "astracalls_chats_indisponiveis", error: String(err) });
-      return { messages: [], truncated: false };
+      return { messages: [], edits: [], truncated: false };
     }
     const chats = Array.isArray(rawChats) ? rawChats : unwrapAstraList(rawChats);
     const candidates: string[] = [];
@@ -861,6 +862,7 @@ export class AstraCallsProvider implements WhatsAppProvider {
     const selected = candidates.slice(0, Math.max(0, opts.maxChats));
     let truncated = candidates.length > selected.length;
     const messages: NormalizedMessage[] = [];
+    const edits: AstraEditEvent[] = [];
     const seen = new Set<string>();
     let failedChats = 0;
     for (const jid of selected) {
@@ -872,6 +874,15 @@ export class AstraCallsProvider implements WhatsAppProvider {
         if (!data) continue;
         const ts = messageTimestampMs(data.timestamp);
         if (ts == null || ts < sinceMs) continue;
+        // Edição guardada é atualização da ORIGINAL, como no webhook. Lida
+        // como mensagem, ela virava uma linha nova (o id é o do registro de
+        // edição, não o da original) e a edição perdida pelo webhook nunca
+        // era recuperada.
+        if (asBool(data.edited)) {
+          const edit = parseAstraEdit(instanceId, data);
+          if (edit?.newText) edits.push(edit);
+          continue;
+        }
         const historical = recoveredMessageIsHistorical(ts, nowMs, opts.liveWindowMs);
         const normalized = parseInboundMessage(
           instanceId,
@@ -892,7 +903,11 @@ export class AstraCallsProvider implements WhatsAppProvider {
         chats: failedChats,
       });
     }
-    return { messages, truncated };
+    // A lista do AstraCalls vem da mais nova para a mais velha. Aplicadas
+    // nessa ordem, duas edições da mesma mensagem terminariam no texto da
+    // PRIMEIRA. Da mais velha para a mais nova, a última vence.
+    edits.sort((a, b) => a.editedAt.getTime() - b.editedAt.getTime());
+    return { messages, edits, truncated };
   }
 
   private async readChatSince(
@@ -975,30 +990,22 @@ export class AstraCallsProvider implements WhatsAppProvider {
           // e o endpoint já entrega o texto em claro (inclusive a edição
           // cifrada), então `message-edit-encrypted` nunca é emitido.
           if (asBool(data.edited)) {
-            const chat = asString(data.chat);
-            const editedId = asString(data.editedId);
-            if (chat && editedId) {
+            const edit = parseAstraEdit(instanceId, data);
+            if (edit) {
               // O texto novo mora no `raw` (o `data.text` do topo vem vazio na
               // edição) — sem isto a mensagem editada era gravada em branco.
-              const newText = extractEditedText(data);
               // Diagnóstico sem conteúdo: se a extração falhar, os CAMINHOS das
               // chaves do raw permitem reconhecer o formato sem logar o texto.
-              if (!newText) {
+              if (!edit.newText) {
                 const raw = asRecord(data.raw);
                 this.logger.warn({
                   instanceId,
                   event: "astracalls_edit_without_text",
-                  editedId,
+                  editedId: edit.targetExternalMessageId,
                   rawKeys: raw ? Object.keys(raw) : [],
                 });
               }
-              this.emit("message-edited", {
-                instanceId,
-                externalChatId: normalizeJid(chat),
-                targetExternalMessageId: editedId,
-                newText,
-                editedAt: astraTimestampToDate(asNumber(data.timestamp)),
-              });
+              this.emit("message-edited", edit);
             }
             return;
           }

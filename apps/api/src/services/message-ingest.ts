@@ -7,6 +7,7 @@ import {
   MESSAGE_SECRET_METADATA_KEY,
   isEditContentUnavailable,
   appendMessageVersion,
+  readMessageVersions,
   quotedSenderLabel,
   stripWhatsAppFormatting,
   withQuotedSnapshot,
@@ -173,7 +174,7 @@ export class MessageIngestService {
           externalMessageId: message.externalMessageId,
         },
       },
-      select: { id: true, content: true },
+      select: { id: true, content: true, metadata: true },
     });
     if (existing) {
       // Reentrega com texto DIFERENTE é o reenvio que pedimos ao servidor
@@ -183,7 +184,22 @@ export class MessageIngestService {
       // apenas uma duplicata, e não faz nada.
       // A comparação só vale quando sabemos o conteúdo atual: `content`
       // vem no select, e checar a presença evita decidir no escuro.
-      if (message.content && "content" in existing && existing.content !== message.content) {
+      //
+      // Reentrega com um texto que a mensagem JÁ TEVE não é edição: é cópia
+      // velha. O verificador do AstraCalls relê a cada 2 minutos as mensagens
+      // guardadas lá, e o AstraCalls guarda a mensagem com o texto ORIGINAL
+      // (a edição é um registro à parte). Aplicar essa reentrega como edição
+      // desfazia a edição do cliente: o texto voltava ao original e a marca
+      // "editada" continuava na bolha, porque a "edição" de volta também é
+      // edição. O texto que a mensagem já teve está no histórico de versões,
+      // e voltar para ele só acontece pela edição explícita (`applyEdit`
+      // chamado pelo evento de edição), nunca por reentrega.
+      if (
+        message.content &&
+        "content" in existing &&
+        existing.content !== message.content &&
+        !readMessageVersions(existing.metadata).some((version) => version.content === message.content)
+      ) {
         const edited = await this.applyEdit({
           instanceId: message.instanceId,
           externalChatId: message.externalChatId,

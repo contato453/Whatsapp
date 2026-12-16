@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { PrismaClient } from "@azvchat/database";
 import type { Logger } from "pino";
-import { HISTORICAL_MESSAGE_METADATA_KEY, messageSideEffectsAllowed } from "@azvchat/shared";
+import {
+  HISTORICAL_MESSAGE_METADATA_KEY,
+  messageSideEffectsAllowed,
+  readMessageVersions,
+} from "@azvchat/shared";
 import type { NormalizedMessage } from "@azvchat/shared";
 import { MessageIngestService } from "../src/services/message-ingest.js";
 import type { MediaStorage } from "../src/lib/media-storage.js";
@@ -96,6 +100,17 @@ function buildHarness(existing?: Record<string, unknown>) {
         messages.set(id, row);
         return row;
       },
+      update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        for (const [key, row] of messages) {
+          if (row.id === where.id) {
+            const next = { ...row, ...data };
+            messages.set(key, next);
+            return next;
+          }
+        }
+        throw new Error("mensagem não encontrada");
+      },
+      findFirst: async () => null,
     },
     user: { findFirst: async () => null },
     groupParticipant: { findFirst: async () => null },
@@ -192,5 +207,60 @@ describe("recuperação sem duplicar e sem automação em dobro", () => {
     const meta = messages.get("MSG-ANTIGA")?.metadata as Record<string, unknown>;
     expect(meta[HISTORICAL_MESSAGE_METADATA_KEY]).toBe(true);
     expect(messages.get("MSG-NOSSA")?.direction).toBe("outbound");
+  });
+});
+
+describe("edição do cliente sobrevive à releitura das mensagens guardadas", () => {
+  // Relato de 16/12/2026: o cliente editou "Teste", a Inbox mostrou o texto
+  // novo e, minutos depois, a bolha voltou para "Teste" com a marca
+  // "editada". O verificador relê as mensagens guardadas no AstraCalls, e lá
+  // a mensagem continua com o texto ORIGINAL. A reentrega era aplicada como
+  // edição e desfazia a do cliente.
+  it("reler a original com o texto antigo não desfaz a edição", async () => {
+    const { service, messages } = buildHarness();
+    const enviadaEm = new Date("2026-12-16T18:20:00.000Z");
+    const original = mensagem({ externalMessageId: "MSG-EDITADA", content: "Teste", timestamp: enviadaEm });
+    await service.ingest(original, { organizationId: "org-1" });
+
+    const editada = await service.applyEdit({
+      instanceId: INSTANCE_ID,
+      externalChatId: CHAT_ID,
+      targetExternalMessageId: "MSG-EDITADA",
+      newContent: "Teste editado",
+      editedAt: new Date("2026-12-16T18:26:00.000Z"),
+    });
+    expect(editada).not.toBeNull();
+
+    const relida = mensagem({
+      externalMessageId: "MSG-EDITADA",
+      content: "Teste",
+      timestamp: enviadaEm,
+      historical: true,
+    });
+    const resultado = await service.ingest(relida, { organizationId: "org-1" });
+
+    expect(resultado?.edited).toBeUndefined();
+    const row = messages.get("MSG-EDITADA");
+    expect(row?.content).toBe("Teste editado");
+    expect(readMessageVersions(row?.metadata).map((version) => version.content)).toEqual(["Teste"]);
+  });
+
+  it("reentrega com texto NOVO continua valendo como edição", async () => {
+    // É o reenvio pedido ao servidor quando a edição cifrada não abre: o
+    // WhatsApp devolve a mensagem no estado atual, e esse caminho segue vivo.
+    const { service, messages } = buildHarness();
+    const enviadaEm = new Date("2026-12-16T18:20:00.000Z");
+    await service.ingest(
+      mensagem({ externalMessageId: "MSG-REENVIO", content: "Teste", timestamp: enviadaEm }),
+      { organizationId: "org-1" },
+    );
+
+    const resultado = await service.ingest(
+      mensagem({ externalMessageId: "MSG-REENVIO", content: "Teste corrigido", timestamp: enviadaEm }),
+      { organizationId: "org-1" },
+    );
+
+    expect(resultado?.edited).toBe(true);
+    expect(messages.get("MSG-REENVIO")?.content).toBe("Teste corrigido");
   });
 });

@@ -148,3 +148,69 @@ describe("pullStoredMessages — webhook não entregou", () => {
     expect(byId.get("MSG-GRUPO")?.historical).toBe(true);
   });
 });
+
+describe("pullStoredMessages — edição guardada", () => {
+  it("devolve a edição como edição da ORIGINAL, da mais velha para a mais nova, e não como mensagem nova", async () => {
+    const provider = new AstraCallsProvider({
+      apiUrl: "http://astra.invalid",
+      apiKey: "k",
+      sessionDir: mkdtempSync(path.join(tmpdir(), "astra-edit-")),
+      logger: pino({ level: "silent" }),
+    });
+    const internals = provider as unknown as {
+      mapping: { set(instanceId: string, sid: string): Promise<void> };
+      client: {
+        getChats(sid: string): Promise<unknown>;
+        getChatMessages(sid: string, chatId: string, query: unknown): Promise<unknown>;
+      };
+    };
+    await internals.mapping.set(INSTANCE, "sid-ed1");
+
+    const enviada = NOW.getTime() - 10 * 60_000;
+    internals.client.getChats = async () => [
+      { chat: "5511999990000@s.whatsapp.net", timestamp: NOW.getTime() - 60_000, type: "individual" },
+    ];
+    // O AstraCalls lista da mais nova para a mais velha, e guarda a ORIGINAL
+    // com o texto de antes da edição.
+    internals.client.getChatMessages = async (_sid, chatId) => [
+      {
+        chat: chatId,
+        id: "EDIT-2",
+        fromMe: false,
+        timestamp: NOW.getTime() - 60_000,
+        type: "text",
+        text: "",
+        edited: true,
+        editedId: "MSG-ORIGINAL",
+        raw: { protocolMessage: { editedMessage: { conversation: "Teste editado de novo" } } },
+      },
+      {
+        chat: chatId,
+        id: "EDIT-1",
+        fromMe: false,
+        timestamp: NOW.getTime() - 5 * 60_000,
+        type: "text",
+        text: "",
+        edited: true,
+        editedId: "MSG-ORIGINAL",
+        raw: { protocolMessage: { editedMessage: { conversation: "Teste editado" } } },
+      },
+      { chat: chatId, id: "MSG-ORIGINAL", fromMe: false, timestamp: enviada, type: "text", body: "Teste" },
+    ];
+
+    const pulled = await provider.pullStoredMessages(INSTANCE, {
+      since: new Date(NOW.getTime() - 24 * 60 * 60 * 1000),
+      now: NOW,
+      liveWindowMs: LIVE_WINDOW_MS,
+      maxChats: 10,
+      maxPages: 1,
+    });
+
+    expect(pulled.messages.map((message) => message.externalMessageId)).toEqual(["MSG-ORIGINAL"]);
+    expect(pulled.edits.map((edit) => [edit.targetExternalMessageId, edit.newText])).toEqual([
+      ["MSG-ORIGINAL", "Teste editado"],
+      ["MSG-ORIGINAL", "Teste editado de novo"],
+    ]);
+    expect(pulled.edits[0]?.externalChatId).toBe("5511999990000@s.whatsapp.net");
+  });
+});
