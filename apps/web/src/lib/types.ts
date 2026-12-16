@@ -121,6 +121,15 @@ export interface InstanceDto {
   lastDisconnectionAt: string | null;
   /** Última mensagem recebida do cliente neste número. Null = nenhuma. */
   lastInboundAt: string | null;
+  /**
+   * Saúde do recebimento (só AstraCalls). `recoveredLiveAt` preenchido = o
+   * webhook falhou nos últimos 30 min e mensagens chegaram pela releitura.
+   */
+  inbound: {
+    lastWebhookAt: string | null;
+    recoveredLiveAt: string | null;
+    recoveredLiveCount: number;
+  } | null;
   createdAt: string;
 }
 

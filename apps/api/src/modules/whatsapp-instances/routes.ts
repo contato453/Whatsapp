@@ -73,7 +73,10 @@ export async function whatsappInstanceRoutes(app: FastifyInstance, deps: AppDeps
     }
     return {
       instances: instances.map((instance) =>
-        serializeInstance(instance, { lastInboundAt: lastInbound.get(instance.id) ?? null }),
+        serializeInstance(instance, {
+          lastInboundAt: lastInbound.get(instance.id) ?? null,
+          inbound: deps.astracallsInbound?.health(instance.id) ?? null,
+        }),
       ),
     };
   });

@@ -268,6 +268,12 @@ model WhatsAppInstance {
   sessionId           String         @unique @default(uuid())
   lastConnectionAt    DateTime?
   lastDisconnectionAt DateTime?
+  /// AstraCalls: início da última releitura que cobriu, sem buraco, o trecho
+  /// desde a anterior. O connect retoma daqui. Ficava em memória e sumia a
+  /// cada deploy, e cada deploy reimportava 30 dias de todos os números,
+  /// travando a releitura que entrega a mensagem quando o webhook falha.
+  /// Nulo = número nunca lido: o connect faz a importação completa.
+  astracallsSyncedAt  DateTime?
   createdAt           DateTime       @default(now())
   updatedAt           DateTime       @updatedAt
 

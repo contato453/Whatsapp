@@ -1036,6 +1036,21 @@ Controllers, services, banco e frontend consomem **só** a interface `WhatsAppPr
   reabre conversa concluída nem dispara automação, saudação, IA, follow-up, Maya ou
   CRM. A tela de Conexões mostra a última mensagem recebida. Variáveis opcionais:
   `ASTRACALLS_HISTORY_DAYS`, `ASTRACALLS_INBOUND_SYNC_MS`, `ASTRACALLS_LIVE_WINDOW_MINUTES`.
+- **A RELEITURA NUNCA PARA, E O DEPLOY NÃO REIMPORTA 30 DIAS** (relato de 16/12/2026,
+  "as mensagens estão demorando a chegar"). Com o webhook falhando, a mensagem só
+  entra pela releitura de 2 minutos, e ela pulava o número enquanto a importação
+  rodava; como a marca da importação ficava em memória, CADA deploy reimportava 30
+  dias de todos os números e travava a releitura por minutos (mensagem que passava
+  de 15 min ainda entrava como histórica, sem som). Hoje: importação e releitura
+  rodam em conjuntos separados (`importing`/`watching`); a marca vive no banco
+  (`WhatsAppInstance.astracallsSyncedAt`) e só avança quando a volta cobriu, sem
+  buraco, o trecho desde a anterior, e o connect retoma dela (nula = número nunca
+  lido, importação completa); a releitura volta sozinha até a marca depois de uma
+  queda de até 24 h; toda chamada ao AstraCalls tem tempo limite (30 s leitura,
+  120 s escrita); e a tela de Conexões mostra "Recebendo com atraso" quando, nos
+  últimos 30 min, a releitura achou mensagem recente que o webhook não entregou
+  (`inbound` no DTO do número, com o último webhook no `title`). Coberto por
+  `apps/api/test/astracalls-inbound-sync.test.ts`.
 - **A RELEITURA DO ASTRACALLS NÃO PODE DESFAZER A EDIÇÃO DO CLIENTE.** O
   AstraCalls guarda a mensagem com o texto ORIGINAL e a edição como registro à
   parte (`edited`/`editedId`). Quando o verificador relia a original, a regra

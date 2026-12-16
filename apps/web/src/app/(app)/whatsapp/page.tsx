@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
+  AlertTriangle,
   Archive,
   DatabaseBackup,
   Download,
@@ -585,6 +586,23 @@ export default function WhatsAppPage() {
                   <div className="w-40 shrink-0 text-xs text-slate-500">
                     <span className="lg:hidden">Última recebida: </span>
                     {instance.lastInboundAt ? formatDateTime(instance.lastInboundAt) : "nenhuma"}
+                    {/* Webhook falhando: a mensagem só entra pela releitura de
+                        2 minutos, com atraso. "Conectado" e a última recebida
+                        em dia não mostram isso, e era o que a equipe sentia
+                        como "as mensagens estão demorando". */}
+                    {instance.inbound?.recoveredLiveAt ? (
+                      <span
+                        className="mt-0.5 flex items-center gap-1 text-amber-700"
+                        title={`Nos últimos 30 minutos, ${instance.inbound.recoveredLiveCount} mensagem(ns) chegaram pela releitura porque o webhook não entregou. Último webhook recebido: ${
+                          instance.inbound.lastWebhookAt
+                            ? formatDateTime(instance.inbound.lastWebhookAt)
+                            : "nenhum desde que o sistema reiniciou"
+                        }.`}
+                      >
+                        <AlertTriangle className="h-3 w-3 shrink-0" />
+                        Recebendo com atraso
+                      </span>
+                    ) : null}
                   </div>
 
                   <div className="w-40 shrink-0 text-xs text-slate-400">

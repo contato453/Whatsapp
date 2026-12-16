@@ -118,6 +118,16 @@ export class AstraCallsHttpError extends Error {
   }
 }
 
+/**
+ * Tempo limite das chamadas JSON. Sem ele, uma chamada que o AstraCalls nunca
+ * responde ficava pendurada (o fetch do Node espera minutos), e a releitura
+ * de 2 minutos, que espera cada chamada terminar, parava inteira: com o
+ * webhook falhando, era a mensagem do cliente que deixava de chegar. Leitura
+ * é curta; envio leva mídia em base64 e ganha mais folga.
+ */
+const READ_TIMEOUT_MS = 30_000;
+const WRITE_TIMEOUT_MS = 120_000;
+
 export class AstraCallsClient {
   readonly baseUrl: string;
   private readonly apiKey: string;
@@ -146,6 +156,7 @@ export class AstraCallsClient {
         ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(method === "GET" ? READ_TIMEOUT_MS : WRITE_TIMEOUT_MS),
     });
     if (!response.ok) {
       const text = await response.text().catch(() => "");
