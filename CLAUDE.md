@@ -1036,6 +1036,16 @@ Controllers, services, banco e frontend consomem **só** a interface `WhatsAppPr
   reabre conversa concluída nem dispara automação, saudação, IA, follow-up, Maya ou
   CRM. A tela de Conexões mostra a última mensagem recebida. Variáveis opcionais:
   `ASTRACALLS_HISTORY_DAYS`, `ASTRACALLS_INBOUND_SYNC_MS`, `ASTRACALLS_LIVE_WINDOW_MINUTES`.
+- **A RELEITURA DO ASTRACALLS NÃO PODE DESFAZER A EDIÇÃO DO CLIENTE.** O
+  AstraCalls guarda a mensagem com o texto ORIGINAL e a edição como registro à
+  parte (`edited`/`editedId`). Quando o verificador relia a original, a regra
+  "reentrega com texto diferente é edição" (feita para o reenvio do Baileys)
+  aplicava o texto velho por cima do novo: a bolha voltava ao original com a
+  marca "editada" (relato de 16/12/2026). Agora a reentrega cujo texto já
+  está em `metadata.versions` é ignorada, e o registro de edição guardado é
+  lido por `parseAstraEdit` (o mesmo do webhook) e aplicado como edição, da
+  mais velha para a mais nova, depois das mensagens da volta. Voltar a um
+  texto anterior só acontece pela edição explícita, nunca por reentrega.
 - **`checkNumber` na interface `WhatsAppProvider`.** Pergunta se o JID tem
   conta no WhatsApp e devolve o endereço real (conta antiga pode vir sem o
   nono dígito). No Baileys é `sock.onWhatsApp`; no AstraCalls é

@@ -155,6 +155,12 @@ export class AstraCallsInboundSync {
         if (message.historical) historicas += 1;
         else novas += 1;
       }
+      // Edições depois das mensagens: a original pode ter chegado nesta mesma
+      // volta. Uma de cada vez, da mais velha para a mais nova, para a última
+      // vencer. Edição que já está aplicada não faz nada (`applyEdit` compara).
+      for (const edit of pulled.edits) {
+        await this.instances.acceptProviderEdit(edit);
+      }
       if (novas > 0 || historicas > 0) {
         this.logger.warn({
           instanceId,
