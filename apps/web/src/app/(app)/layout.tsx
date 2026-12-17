@@ -46,6 +46,7 @@ import { MessageSound } from "@/components/message-sound";
 import { SessionSchedule } from "@/components/session-schedule";
 import { UnreadTitle } from "@/components/unread-title";
 import { AiBudgetAlert } from "@/components/ai/budget-alert";
+import { DiskAlert } from "@/components/system/disk-alert";
 import { Logo, LogoMark } from "@/components/logo";
 import { NewContactModal } from "@/components/inbox/new-contact-modal";
 import { InboxNotice } from "@/components/inbox/inbox-notice";
@@ -815,6 +816,8 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       <SessionSchedule />
       {/* Orçamento de IA cruzou um degrau: só o admin recebe. */}
       <AiBudgetAlert />
+      {/* Disco do servidor acima de 90%: só o admin recebe. */}
+      <DiskAlert />
       <NewContactModal open={newContactOpen} onClose={() => setNewContactOpen(false)} />
       <InboxNotice />
     </div>

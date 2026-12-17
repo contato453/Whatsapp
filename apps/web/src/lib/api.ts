@@ -1,6 +1,6 @@
 "use client";
 
-import { AZEVEDO_OS_SOURCE, type CallAnalysisDto } from "@azvchat/shared";
+import { AZEVEDO_OS_SOURCE, type CallAnalysisDto, type DiskStatusDto } from "@azvchat/shared";
 import type {
   ConversationPinMap,
   BroadcastAudienceDto,
@@ -1275,6 +1275,14 @@ export const organizationApi = {
       "/organization/features",
       { crm },
     ),
+};
+
+/**
+ * Estado do servidor, só para o administrador (a API recusa os demais). Hoje
+ * só o disco: é a faixa de disco cheio (`components/system/disk-alert.tsx`).
+ */
+export const systemApi = {
+  disk: () => api.get<DiskStatusDto>("/system/disk"),
 };
 
 export const crmApi = {

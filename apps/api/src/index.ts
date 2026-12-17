@@ -18,6 +18,7 @@ import { AutomationWorker } from "./services/automation/worker.js";
 import { FollowUpScheduler } from "./services/follow-up-scheduler.js";
 import { BroadcastWorker } from "./services/broadcast-worker.js";
 import { MediaRetentionWorker } from "./services/media-retention.js";
+import { DiskWatcher } from "./services/disk-watcher.js";
 import { SessionScheduleWatcher } from "./services/session-schedule-watcher.js";
 import { createAzevedoOsClient } from "./services/azevedo-os-client.js";
 import { createSecretCipher } from "./lib/ai-secrets.js";
@@ -227,6 +228,16 @@ async function main(): Promise<void> {
   );
   mediaRetention.start();
 
+  // Avisa o administrador na tela quando o disco passa de 90% — o disco
+  // lotou em 17/12/2026 sem ninguém ver chegar (ver services/disk-watcher.ts).
+  const diskWatcher = new DiskWatcher(
+    prisma,
+    () => deps.io,
+    logger.child({ module: "disk-watcher" }),
+    config.mediaDir,
+  );
+  diskWatcher.start();
+
   // Avisa e encerra as abas quando o horário de uso fecha. A API já recusa
   // requisição fora do horário; sem este vigia, a aba parada continuaria
   // recebendo mensagem pelo socket sem nunca perguntar nada ao servidor.
@@ -253,6 +264,7 @@ async function main(): Promise<void> {
       broadcastWorker.stop();
       maya.stop();
       mediaRetention.stop();
+      diskWatcher.stop();
       sessionScheduleWatcher.stop();
       aiRuntime.stop();
       await provider.shutdownAll();

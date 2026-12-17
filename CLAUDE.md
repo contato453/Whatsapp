@@ -707,6 +707,9 @@ POST   /automation-templates/:key/use   { departmentId, whatsappInstanceId }
 GET    /automation-executions[?conversationId=]   GET /automation-executions/:id
        (lista geral: só fluxos visíveis; por conversa: execução de fluxo alheio sai redigida)
 
+GET    /system/disk          (admin; uso do disco do servidor na conta do `df` — é a faixa
+       de disco cheio, ver a seção 11)
+
 GET    /search              GET /audit-logs
 GET    /reports/agents?from=&to=[&departmentId=<uuid|none>][&instanceId=<uuid>]
        (os dois filtros aceitam LISTA, somam dentro de si e CRUZAM entre si —
@@ -751,7 +754,8 @@ sempre `RealtimeEvents.X`:
 `conversation:updated`, `conversation:read`, `group:participants`, `note:new`,
 `conversation:pinned-items`, `conversation:automation`, `instance:status`,
 `instance:qr`, `scheduled:pending`,
-`session:closing`, `session:closed`, `ai:session`, `ai:budget-alert`, `quality:run`.
+`session:closing`, `session:closed`, `ai:session`, `ai:budget-alert`, `quality:run`,
+`system:disk`.
 
 `quality:run` (`{ run }`) carrega o estado de um disparo de análise do Quality (na fila →
 transcrevendo → analisando → concluída/falhou) e vai para `org:<organizationId>`, a sala de
@@ -1513,6 +1517,14 @@ que não abre, então fica por preencher, e a atendente vê.
   pendência a partir de 90%. O que sobra crescendo é a mídia (`azvchat2_media_store`, 58 GB
   naquele dia, de 250 a 450 MB por dia): nada no sistema apaga mídia, e excluir um número
   apaga as conversas dele do banco mas deixa a pasta de mídia dele no disco.
+- **Aviso de disco cheio na tela do administrador**, a partir de `DISK_ALERT_PERCENT` (90%,
+  `packages/shared/src/system-disk.ts`). `services/disk-watcher.ts` mede a pasta de mídia a
+  cada 5 minutos com `statfs` (chamada de sistema, não varre arquivo), na MESMA conta do `df`
+  (`diskUsedPercent`, que não trata a reserva do root como livre), e emite `system:disk` para a
+  sala de administrador enquanto estiver acima, e uma vez com `alert: false` ao voltar para
+  baixo, que é o que apaga a faixa. A tela também pergunta na carga (`GET /system/disk`, fixo
+  em admin). A faixa (`components/system/disk-alert.tsx`) fecha, mas volta se o número subir.
+  Log `disk_space_low` na entrada e a cada hora enquanto durar.
 - **Deploy por SSH** (`.github/workflows/deploy.yml`, opcional): dispara quando o CI da
   branch padrão fecha verde; um deploy por vez, nunca cancelado no meio. O job roda no
   environment `production` — `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY` (e os opcionais
