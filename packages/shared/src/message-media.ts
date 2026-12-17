@@ -33,6 +33,28 @@ export function isMediaDownloadFailed(metadata: unknown): boolean {
  */
 export const MEDIA_PURGED_METADATA_KEY = "mediaPurgedAt";
 
+/**
+ * POR QUE o arquivo saiu — é o que a bolha conta à equipe. `backup`: mídia
+ * velha de chip de backup; `video`: vídeo velho de qualquer número (o que mais
+ * pesa e o que menos se reabre meses depois). Marca sem motivo é das primeiras
+ * remoções, que só existiam para backup, e é lida como `backup`.
+ */
+export const MEDIA_PURGE_REASONS = ["backup", "video"] as const;
+export type MediaPurgeReason = (typeof MEDIA_PURGE_REASONS)[number];
+export const MEDIA_PURGE_REASON_METADATA_KEY = "mediaPurgedReason";
+
+/** O texto da bolha no lugar da mídia removida. */
+export const MEDIA_PURGE_REASON_LABELS: Record<MediaPurgeReason, string> = {
+  backup: "Arquivo removido do servidor pelo prazo de guarda do chip de backup",
+  video: "Vídeo removido do servidor pelo prazo de guarda de vídeos",
+};
+
+export function readMediaPurgeReason(metadata: unknown): MediaPurgeReason | null {
+  if (!isMediaPurged(metadata)) return null;
+  const value = (metadata as Record<string, unknown>)[MEDIA_PURGE_REASON_METADATA_KEY];
+  return MEDIA_PURGE_REASONS.find((reason) => reason === value) ?? "backup";
+}
+
 export function isMediaPurged(metadata: unknown): boolean {
   if (!metadata || typeof metadata !== "object") return false;
   const value = (metadata as Record<string, unknown>)[MEDIA_PURGED_METADATA_KEY];
@@ -45,12 +67,17 @@ export function isMediaPurged(metadata: unknown): boolean {
  * o MP3 convertido e o original do áudio gravado —, senão a rota de download
  * tentaria ler arquivo que não existe mais.
  */
-export function withMediaPurged(metadata: unknown, at: Date): Record<string, unknown> {
+export function withMediaPurged(
+  metadata: unknown,
+  at: Date,
+  reason: MediaPurgeReason = "backup",
+): Record<string, unknown> {
   const base =
     metadata && typeof metadata === "object" ? { ...(metadata as Record<string, unknown>) } : {};
   delete base[AUDIO_MP3_METADATA_KEY];
   delete base.originalMediaUrl;
   base[MEDIA_PURGED_METADATA_KEY] = at.toISOString();
+  base[MEDIA_PURGE_REASON_METADATA_KEY] = reason;
   return base;
 }
 

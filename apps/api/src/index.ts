@@ -17,7 +17,7 @@ import { AutomationEngine } from "./services/automation/engine.js";
 import { AutomationWorker } from "./services/automation/worker.js";
 import { FollowUpScheduler } from "./services/follow-up-scheduler.js";
 import { BroadcastWorker } from "./services/broadcast-worker.js";
-import { MediaRetentionWorker } from "./services/media-retention.js";
+import { MediaRetentionWorker, mediaRetentionRules } from "./services/media-retention.js";
 import { DiskWatcher } from "./services/disk-watcher.js";
 import { SessionScheduleWatcher } from "./services/session-schedule-watcher.js";
 import { createAzevedoOsClient } from "./services/azevedo-os-client.js";
@@ -217,14 +217,18 @@ async function main(): Promise<void> {
   broadcastWorker.start();
   maya.start();
 
-  // Apaga o ARQUIVO da mídia velha dos chips de backup (a mensagem fica).
+  // Apaga o ARQUIVO da mídia velha dos chips de backup e dos vídeos velhos
+  // de qualquer número (a mensagem fica).
   // Nasceu do disco lotado de 17/12/2026 — ver services/media-retention.ts.
   const mediaRetention = new MediaRetentionWorker(
     prisma,
     storage,
     audit,
     logger.child({ module: "media-retention" }),
-    config.MEDIA_RETENTION_BACKUP_DAYS,
+    mediaRetentionRules({
+      backupDays: config.MEDIA_RETENTION_BACKUP_DAYS,
+      videoDays: config.MEDIA_RETENTION_VIDEO_DAYS,
+    }),
   );
   mediaRetention.start();
 

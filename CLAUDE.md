@@ -1486,7 +1486,8 @@ que não abre, então fica por preencher, e a atendente vê.
 `.env` na raiz (modelo em `.env.example`): `DATABASE_URL`, `API_PORT`, `API_HOST`,
 `WEB_ORIGIN` (CORS), `JWT_SECRET`, `JWT_EXPIRES_IN`, `WHATSAPP_SESSION_DIR`,
 `WHATSAPP_PROXY_URL` (opcional), `MEDIA_DIR`, `MEDIA_MAX_SIZE`,
-`MEDIA_RETENTION_BACKUP_DAYS` (opcional, padrão 90 — ver a seção 13), `NEXT_PUBLIC_API_URL`,
+`MEDIA_RETENTION_BACKUP_DAYS` e `MEDIA_RETENTION_VIDEO_DAYS` (opcionais, padrão 90 — ver a
+seção 13), `NEXT_PUBLIC_API_URL`,
 `LOG_LEVEL`.
 
 - **Dev**: `pnpm install` → `cp .env.example .env` → `pnpm db:migrate` → `pnpm db:seed`
@@ -2322,6 +2323,14 @@ nível?" por igualdade é um lugar onde o papel novo perde acesso em silêncio (
   texto e sem arquivo, com log `message_without_content_skipped`. É a trava final contra o
   próximo formato que o WhatsApp inventar — não dá para prever qual será, dá para garantir
   que ele não suje a conversa com "Mídia indisponível".
+- **VÍDEO DE QUALQUER NÚMERO TAMBÉM SAI DEPOIS DE 90 DIAS** (`MEDIA_RETENTION_VIDEO_DAYS`,
+  padrão 90; `0` desliga), pela mesma rotina e com as mesmas garantias da regra de backup logo
+  abaixo. Decisão de 17/12/2026, no mesmo dia: vídeo é o tipo que mais pesa e o que a equipe
+  menos reabre meses depois; nos números de atendimento, foto, áudio e PDF ficam, porque são os
+  que viram comprovante. As regras moram em `mediaRetentionRules` (`MediaRetentionRule`: motivo,
+  prazo, só backup ou todos, tipos), o motivo vai para `metadata.mediaPurgedReason` e a bolha diz
+  qual foi (`MEDIA_PURGE_REASON_LABELS`). Marca sem motivo é das primeiras remoções e vale como
+  `backup`. Só `Message.type = "video"`: vídeo mandado como DOCUMENTO não entra.
 - **A MÍDIA DOS CHIPS DE BACKUP SAI DO SERVIDOR DEPOIS DE 90 DIAS, E A MENSAGEM FICA.**
   `services/media-retention.ts` (`MediaRetentionWorker`, uma volta por hora, a primeira 5 min
   depois do boot, no máximo 5.000 mensagens por volta) apaga o ARQUIVO das mensagens mais velhas
