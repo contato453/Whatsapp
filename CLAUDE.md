@@ -1481,7 +1481,8 @@ que não abre, então fica por preencher, e a atendente vê.
 
 `.env` na raiz (modelo em `.env.example`): `DATABASE_URL`, `API_PORT`, `API_HOST`,
 `WEB_ORIGIN` (CORS), `JWT_SECRET`, `JWT_EXPIRES_IN`, `WHATSAPP_SESSION_DIR`,
-`WHATSAPP_PROXY_URL` (opcional), `MEDIA_DIR`, `MEDIA_MAX_SIZE`, `NEXT_PUBLIC_API_URL`,
+`WHATSAPP_PROXY_URL` (opcional), `MEDIA_DIR`, `MEDIA_MAX_SIZE`,
+`MEDIA_RETENTION_BACKUP_DAYS` (opcional, padrão 90 — ver a seção 13), `NEXT_PUBLIC_API_URL`,
 `LOG_LEVEL`.
 
 - **Dev**: `pnpm install` → `cp .env.example .env` → `pnpm db:migrate` → `pnpm db:seed`
@@ -2309,6 +2310,26 @@ nível?" por igualdade é um lugar onde o papel novo perde acesso em silêncio (
   texto e sem arquivo, com log `message_without_content_skipped`. É a trava final contra o
   próximo formato que o WhatsApp inventar — não dá para prever qual será, dá para garantir
   que ele não suje a conversa com "Mídia indisponível".
+- **A MÍDIA DOS CHIPS DE BACKUP SAI DO SERVIDOR DEPOIS DE 90 DIAS, E A MENSAGEM FICA.**
+  `services/media-retention.ts` (`MediaRetentionWorker`, uma volta por hora, a primeira 5 min
+  depois do boot, no máximo 5.000 mensagens por volta) apaga o ARQUIVO das mensagens mais velhas
+  que `MEDIA_RETENTION_BACKUP_DAYS` (padrão 90; `0` desliga) nos números com `isBackup`, põe
+  `mediaUrl` nulo e grava `metadata.mediaPurgedAt` (`MEDIA_PURGED_METADATA_KEY`, no shared), e a
+  bolha diz "Arquivo removido do servidor pelo prazo de guarda do chip de backup" em vez de
+  "Mídia indisponível". Nasceu do disco lotado de 17/12/2026 (ver a seção 11): a mídia era 58 GB
+  dos 86 usados, nada no sistema apagava mídia, e o escritório decidiu começar pelos chips de
+  backup, cujas conversas nascem arquivadas e repetem o que chega nos outros números. **É
+  irreversível por decisão**: não há cópia em outro lugar. Regras que não são opcionais: (1) a
+  marca `isBackup` decide TUDO — marcar um chip de atendimento como backup apaga a mídia velha
+  dele na volta seguinte; (2) só sai arquivo da pasta do PRÓPRIO número, nunca a mídia de
+  resposta rápida ou de disparo, que é compartilhada; (3) arquivo que outra mensagem também usa
+  (o encaminhamento reaproveita a chave do storage) fica, com a mensagem junto; (4) o banco é
+  atualizado ANTES de o arquivo sair, porque na ordem inversa uma falha no meio deixaria
+  mensagem apontando para arquivo inexistente, e o pior caso desta ordem é um arquivo órfão;
+  (5) saem junto o MP3 convertido e o original do áudio gravado, e as chaves deles somem do
+  `metadata`. Auditoria `media.retention_purged` por número e por volta, com a contagem e os
+  bytes. `MediaStorage` ganhou `remove(key)`, que devolve os bytes liberados e trata arquivo
+  inexistente como 0. Coberto por `apps/api/test/media-retention.test.ts`.
 - **"MÍDIA INDISPONÍVEL" NA TELA NÃO SIGNIFICA QUE O ARQUIVO SUMIU DO WHATSAPP** — o cliente
   seguia vendo o PDF/imagem no celular dele o tempo todo, só o AZVCHAT ficava cego. O
   download da mídia (`message.media.download()`, com `reuploadRequest` do Baileys por

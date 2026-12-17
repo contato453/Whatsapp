@@ -36,6 +36,7 @@ import {
   EDIT_CONTENT_UNAVAILABLE_LABEL,
   isEditContentUnavailable,
   isEditableMessageType,
+  isMediaPurged,
   isWithinEditWindow,
   AI_ATTACHMENT_INSIGHT_TITLES,
   quotedPreviewText,
@@ -369,6 +370,16 @@ function MediaContent({
   }, [message.id, message.hasMedia, isVisual, isAudio, isVideo]);
 
   if (!message.hasMedia) {
+    // Arquivo apagado de propósito pela guarda de mídia dos chips de backup
+    // (services/media-retention.ts na API): dizer isso, senão a bolha parece
+    // defeito e alguém vai investigar um arquivo que não volta.
+    if (isMediaPurged(message.metadata)) {
+      return (
+        <p className="text-xs italic opacity-70">
+          Arquivo removido do servidor pelo prazo de guarda do chip de backup
+        </p>
+      );
+    }
     return (
       <p className="text-xs italic opacity-70">
         {message.type === "image" ? "Imagem indisponível" : "Mídia indisponível"}
