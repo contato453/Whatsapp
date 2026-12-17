@@ -6,7 +6,15 @@ import type { InstanceManager } from "./instance-manager.js";
 const WATCH_OVERLAP_MS = 5 * 60 * 1000;
 const HISTORY_MAX_CHATS = 400;
 const HISTORY_MAX_PAGES = 20;
-const WATCH_MAX_CHATS = 80;
+/**
+ * Teto da releitura de 2 minutos quando ninguém configurou outro.
+ * 80 deixava conversa ativa de fora: o CS passou de 125 num dia, e o corte
+ * era nos primeiros da lista, sem olhar a atividade. 200 cobre esse volume
+ * com folga; o teto absoluto é o da importação (400), para uma volta não
+ * virar varredura de tudo.
+ */
+const DEFAULT_WATCH_MAX_CHATS = 200;
+const WATCH_MAX_CHATS_CAP = HISTORY_MAX_CHATS;
 const WATCH_MAX_PAGES = 3;
 /**
  * Folga da retomada ao conectar: começa um pouco antes da última releitura
@@ -22,6 +30,8 @@ export interface AstraCallsInboundSyncOptions {
   historyDays: number;
   intervalMs: number;
   liveWindowMs: number;
+  /** Chats por volta da releitura, já ordenados pela atividade mais recente. */
+  watchMaxChats?: number;
 }
 
 /** O que a tela de Conexões mostra sobre o recebimento de um número. */
@@ -182,6 +192,10 @@ export class AstraCallsInboundSync {
     }
   }
 
+  private watchLimit(): number {
+    return clampWatchChats(this.options.watchMaxChats);
+  }
+
   private async watchOne(instanceId: string, syncedAt: Date | null): Promise<void> {
     this.watching.add(instanceId);
     try {
@@ -195,7 +209,7 @@ export class AstraCallsInboundSync {
       const widened = gapStart != null && gapStart < usual && nowMs - gapStart <= GAP_MAX_MS;
       await this.run(instanceId, {
         since: new Date(widened ? gapStart : usual),
-        maxChats: widened ? HISTORY_MAX_CHATS : WATCH_MAX_CHATS,
+        maxChats: widened ? HISTORY_MAX_CHATS : this.watchLimit(),
         maxPages: widened ? HISTORY_MAX_PAGES : WATCH_MAX_PAGES,
         origem: "verificador",
       });
@@ -302,4 +316,9 @@ export class AstraCallsInboundSync {
 function clampDays(days: number): number {
   if (!Number.isFinite(days)) return 30;
   return Math.min(90, Math.max(1, Math.trunc(days)));
+}
+
+function clampWatchChats(value: number | undefined): number {
+  if (value == null || !Number.isFinite(value)) return DEFAULT_WATCH_MAX_CHATS;
+  return Math.min(WATCH_MAX_CHATS_CAP, Math.max(1, Math.trunc(value)));
 }

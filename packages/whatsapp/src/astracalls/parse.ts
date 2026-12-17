@@ -1,4 +1,5 @@
 import type { ConversationType, MessageType, NormalizedMessage } from "@azvchat/shared";
+import { messageTimestampMs } from "./inbound-sync.js";
 
 /**
  * Helpers de normalização entre o formato do AstraCalls (whatsmeow) e os
@@ -104,6 +105,7 @@ const TYPE_MAP: Record<string, MessageType> = {
   ptt: "audio",
   voice: "audio",
   video: "video",
+  ptv: "video",
   document: "document",
   sticker: "sticker",
   location: "location",
@@ -126,10 +128,10 @@ export function messageTypeFromAstra(type: string | null): MessageType {
  * e o Prisma recusava com "Could not convert ... DateTime", que foi o bug do
  * `message_ingest_failed` (entrada) E do envio pela rota do app (saída).
  */
-export function astraTimestampToDate(raw: number | null): Date {
-  if (!raw) return new Date();
-  const d = new Date(raw > 1e12 ? raw : raw * 1000);
-  return Number.isNaN(d.getTime()) ? new Date() : d;
+export function astraTimestampToDate(raw: unknown): Date {
+  const ms = messageTimestampMs(raw);
+  if (ms == null) return new Date();
+  return new Date(ms);
 }
 
 /**
@@ -242,7 +244,7 @@ export function parseAstraEdit(
     externalChatId: normalizeJid(chat),
     targetExternalMessageId: editedId,
     newText: extractEditedText(data),
-    editedAt: astraTimestampToDate(asNumber(data.timestamp)),
+    editedAt: astraTimestampToDate(data.timestamp),
   };
 }
 
@@ -278,6 +280,7 @@ function mediaNodeFromRaw(raw: Record<string, unknown> | null): Record<string, u
     "documentMessage",
     "imageMessage",
     "videoMessage",
+    "ptvMessage",
     "audioMessage",
     "stickerMessage",
   ] as const) {
@@ -287,6 +290,152 @@ function mediaNodeFromRaw(raw: Record<string, unknown> | null): Record<string, u
   // Documento com legenda vem embrulhado.
   const wrapped = asRecord(raw.documentWithCaptionMessage);
   if (wrapped) return mediaNodeFromRaw(asRecord(wrapped.message));
+  return null;
+}
+
+/**
+ * Invólucros do whatsmeow. O conteúdo de verdade fica em `.message`.
+ * Vídeo circular (`ptvMessage`) NÃO entra aqui: ele É o vídeo, não uma capa.
+ * A mesma lista do provider de QR — mensagem embrulhada sem desembrulhar
+ * caía em `type: other` sem texto e sem mídia e era descartada em silêncio.
+ */
+const WHATSAPP_MESSAGE_WRAPPERS = [
+  "ephemeralMessage",
+  "viewOnceMessage",
+  "viewOnceMessageV2",
+  "viewOnceMessageV2Extension",
+  "documentWithCaptionMessage",
+  "editedMessage",
+  "deviceSentMessage",
+] as const;
+
+export function unwrapWhatsmeowMessage(
+  raw: Record<string, unknown> | null,
+  depth = 0,
+): Record<string, unknown> | null {
+  if (!raw || depth > 8) return raw;
+  for (const key of WHATSAPP_MESSAGE_WRAPPERS) {
+    const wrapped = asRecord(raw[key]);
+    const inner = wrapped ? asRecord(wrapped.message) : null;
+    if (inner) return unwrapWhatsmeowMessage(inner, depth + 1);
+  }
+  return raw;
+}
+
+interface WhatsmeowDisplay {
+  type: MessageType;
+  content: string | null;
+  mimeType: string | null;
+  filename: string | null;
+  hasMedia: boolean;
+  pollOptions?: string[];
+  mediaDurationSeconds?: number;
+}
+
+function mediaDisplay(
+  type: MessageType,
+  node: Record<string, unknown>,
+  fallbackMime: string,
+): WhatsmeowDisplay {
+  const seconds = asNumber(node.seconds);
+  return {
+    type,
+    content: asString(node.caption),
+    mimeType: asString(node.mimetype) ?? asString(node.mimeType) ?? fallbackMime,
+    filename: asString(node.fileName) ?? asString(node.title),
+    hasMedia: true,
+    ...(seconds && seconds > 0 ? { mediaDurationSeconds: seconds } : {}),
+  };
+}
+
+function textResponse(content: string | null): WhatsmeowDisplay | null {
+  if (!content) return null;
+  return { type: "text", content, mimeType: null, filename: null, hasMedia: false };
+}
+
+/**
+ * Conteúdo exibível dentro do `raw` do whatsmeow, já desembrulhado.
+ * Espelha o `extractContent` do provider de QR sem importar Baileys:
+ * resposta de botão, lista, modelo e interativa é texto, não "other".
+ */
+function displayFromWhatsmeow(raw: Record<string, unknown> | null): WhatsmeowDisplay | null {
+  const message = unwrapWhatsmeowMessage(raw);
+  if (!message) return null;
+  const conversation = asString(message.conversation);
+  if (conversation) return textResponse(conversation);
+  const ext = asRecord(message.extendedTextMessage);
+  if (ext) {
+    const text = asString(ext.text);
+    if (text) return textResponse(text);
+  }
+  const image = asRecord(message.imageMessage);
+  if (image) return mediaDisplay("image", image, "image/jpeg");
+  const video = asRecord(message.videoMessage) ?? asRecord(message.ptvMessage);
+  if (video) return mediaDisplay("video", video, "video/mp4");
+  const audio = asRecord(message.audioMessage);
+  if (audio) return mediaDisplay("audio", audio, "audio/ogg");
+  const document = asRecord(message.documentMessage);
+  if (document) return mediaDisplay("document", document, "application/octet-stream");
+  const sticker = asRecord(message.stickerMessage);
+  if (sticker) return mediaDisplay("sticker", sticker, "image/webp");
+  const location = asRecord(message.locationMessage);
+  if (location) {
+    const name = asString(location.name);
+    const lat = location.degreesLatitude;
+    const lng = location.degreesLongitude;
+    const coords = typeof lat === "number" && typeof lng === "number" ? `${lat},${lng}` : null;
+    const label = name && coords ? `${name} — ${coords}` : name ?? coords;
+    if (label) {
+      return { type: "location", content: label, mimeType: null, filename: null, hasMedia: false };
+    }
+  }
+  const contact = asRecord(message.contactMessage) ?? asRecord(message.contactsArrayMessage);
+  if (contact) {
+    const content = asString(contact.displayName) ?? "Contato";
+    return { type: "contact", content, mimeType: null, filename: null, hasMedia: false };
+  }
+  const button = asRecord(message.buttonsResponseMessage);
+  if (button) {
+    return textResponse(asString(button.selectedDisplayText) ?? asString(button.selectedButtonId));
+  }
+  const list = asRecord(message.listResponseMessage);
+  if (list) {
+    const reply = asRecord(list.singleSelectReply);
+    return textResponse(
+      asString(list.title) ??
+        asString(list.description) ??
+        (reply ? asString(reply.selectedRowId) ?? asString(reply.selectedRowID) : null),
+    );
+  }
+  const template = asRecord(message.templateButtonReplyMessage);
+  if (template) {
+    return textResponse(asString(template.selectedDisplayText) ?? asString(template.selectedId));
+  }
+  const interactive = asRecord(message.interactiveResponseMessage);
+  if (interactive) {
+    const body = asRecord(interactive.body);
+    const native = asRecord(interactive.nativeFlowResponseMessage);
+    return textResponse(
+      (body ? asString(body.text) : null) ?? (native ? asString(native.name) : null),
+    );
+  }
+  const poll = asRecord(message.pollCreationMessage) ?? asRecord(message.pollCreationMessageV3);
+  if (poll && Array.isArray(poll.options)) {
+    const pollOptions = poll.options
+      .map((opt) => {
+        const option = asRecord(opt);
+        return option ? asString(option.optionName) : null;
+      })
+      .filter((name): name is string => !!name);
+    return {
+      type: "poll",
+      content: asString(poll.name) ?? "Enquete",
+      mimeType: null,
+      filename: null,
+      hasMedia: false,
+      ...(pollOptions.length > 0 ? { pollOptions } : {}),
+    };
+  }
   return null;
 }
 
@@ -321,11 +470,22 @@ export function parseInboundMessage(
   const senderRaw = asString(data.sender) ?? asString(data.participant) ?? asString(data.author);
   const senderExternalId = senderRaw ? normalizeJid(senderRaw) : fromMe ? null : externalChatId;
 
-  const type = messageTypeFromAstra(asString(data.type));
-  const content =
-    asString(data.body) ?? asString(data.text) ?? asString(data.caption) ?? null;
+  const raw = asRecord(data.raw);
+  const unwrapped = unwrapWhatsmeowMessage(raw);
+  const fromRaw = displayFromWhatsmeow(raw);
 
-  const timestamp = astraTimestampToDate(asNumber(data.timestamp));
+  let type = messageTypeFromAstra(asString(data.type));
+  let content =
+    asString(data.body) ?? asString(data.text) ?? asString(data.caption) ?? null;
+  // O topo vem vazio (ou `unknown`) quando a mensagem está embrulhada.
+  // Sem isto, view-once, efêmera, vídeo circular e toque em botão eram
+  // descartados: `other` sem texto e sem mídia não vira linha.
+  if (fromRaw) {
+    if (type === "other") type = fromRaw.type;
+    if (!content && fromRaw.content) content = fromRaw.content;
+  }
+
+  const timestamp = astraTimestampToDate(data.timestamp);
 
   // Mídia: `buildDownload` prefere base64/url quando vierem e, senão, usa a
   // rota de mídia do AstraCalls (bytes já decifrados por id — P0#1 resolvido).
@@ -333,14 +493,18 @@ export function parseInboundMessage(
   const download = buildDownload(data);
   // MIME e nome: o topo vem vazio na mídia echoada/recebida, então caímos no
   // sub-objeto do `raw`. Sem isto o download sai sem extensão ("bugado").
-  const mediaNode = mediaNodeFromRaw(asRecord(data.raw));
+  const mediaNode = mediaNodeFromRaw(unwrapped);
   const mimeType =
     asString(data.mimetype) ??
     asString(data.mimeType) ??
-    (mediaNode ? asString(mediaNode.mimetype) ?? asString(mediaNode.mimeType) : null);
+    (mediaNode ? asString(mediaNode.mimetype) ?? asString(mediaNode.mimeType) : null) ??
+    fromRaw?.mimeType ??
+    null;
   const filename =
     asString(data.filename) ??
-    (mediaNode ? asString(mediaNode.fileName) ?? asString(mediaNode.title) : null);
+    (mediaNode ? asString(mediaNode.fileName) ?? asString(mediaNode.title) : null) ??
+    fromRaw?.filename ??
+    null;
   // Importação histórica não baixa o arquivo: trinta dias de mídia
   // encheriam o disco e o AstraCalls. O tipo e a legenda ficam; o arquivo
   // ausente é o mesmo caso de "mídia indisponível" que a Inbox já desenha.
@@ -364,19 +528,15 @@ export function parseInboundMessage(
   // isDisplayableContent do provider de QR — não vira linha na conversa.
   if (type === "other" && !content && !media) return null;
 
-  // A mensagem crua do whatsmeow. É dela que saem citação, menções, opções de
-  // enquete e duração — o AstraCalls entrega os campos mastigados no topo, mas
-  // esses quatro só existem aqui dentro.
-  const raw = asRecord(data.raw);
-
-  // Citação (reply) e menções: o `contextInfo` mora no sub-objeto do tipo.
+  // Citação (reply) e menções: o `contextInfo` mora no sub-objeto do tipo,
+  // depois de tirar o invólucro (efêmera, view-once, outro aparelho).
   // Sem isto, a resposta do CLIENTE chegava sem o bloco de citação (a nossa,
   // de saída, já ia pelo quotedMessageId do envio) — era o bug do "responder".
   let quotedExternalMessageId: string | null = asString(data.quotedMessageId);
   let quotedInfo: NormalizedMessage["quotedInfo"] = null;
   let mentionedExternalIds: string[] = [];
-  if (raw) {
-    const ctx = findContextInfo(raw);
+  if (unwrapped) {
+    const ctx = findContextInfo(unwrapped);
     if (ctx) {
       // O whatsmeow serializa o id da citada como `stanzaID` (I maiúsculo);
       // aceitamos as duas grafias porque a caixa variou entre versões e foi
@@ -406,8 +566,10 @@ export function parseInboundMessage(
 
   // Opções da enquete: sem elas a Inbox mostrava a pergunta e nenhuma opção
   // para acompanhar. `optionName` é o rótulo de cada alternativa.
-  let pollOptions: string[] | undefined;
-  const pollRaw = raw ? asRecord(raw.pollCreationMessage) ?? asRecord(raw.pollCreationMessageV3) : null;
+  let pollOptions: string[] | undefined = fromRaw?.pollOptions;
+  const pollRaw = unwrapped
+    ? asRecord(unwrapped.pollCreationMessage) ?? asRecord(unwrapped.pollCreationMessageV3)
+    : null;
   if (pollRaw && Array.isArray(pollRaw.options)) {
     pollOptions = pollRaw.options
       .map((opt) => {
@@ -419,8 +581,8 @@ export function parseInboundMessage(
 
   // Duração do áudio (segundos): o player do navegador não a lê de um OGG/Opus
   // sem baixar tudo, então a barra da nota de voz recebida ficava zerada.
-  let mediaDurationSeconds: number | undefined;
-  const audioRaw = raw ? asRecord(raw.audioMessage) : null;
+  let mediaDurationSeconds: number | undefined = fromRaw?.mediaDurationSeconds;
+  const audioRaw = unwrapped ? asRecord(unwrapped.audioMessage) : null;
   const secs = audioRaw ? asNumber(audioRaw.seconds) : null;
   if (secs && secs > 0) mediaDurationSeconds = secs;
 

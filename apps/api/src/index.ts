@@ -196,6 +196,7 @@ async function main(): Promise<void> {
         historyDays: config.ASTRACALLS_HISTORY_DAYS,
         intervalMs: config.ASTRACALLS_INBOUND_SYNC_MS,
         liveWindowMs: config.ASTRACALLS_LIVE_WINDOW_MINUTES * 60_000,
+        watchMaxChats: config.ASTRACALLS_WATCH_MAX_CHATS,
       },
     );
     instanceManager.setOnConnected((instanceId) => inboundSync?.onConnected(instanceId));

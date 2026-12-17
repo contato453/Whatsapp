@@ -26,11 +26,14 @@ import {
 } from "../provider.js";
 import { AstraCallsClient, AstraCallsHttpError } from "./client.js";
 import {
+  chatActivityMs,
   chatIsIgnored,
   messageTimestampMs,
   pickAstraSession,
   prepareStoredMessage,
+  readWebhookCircuit,
   recoveredMessageIsHistorical,
+  selectChatsByRecentActivity,
   unwrapAstraList,
   webhookUrlFromPayload,
 } from "./inbound-sync.js";
@@ -754,9 +757,17 @@ export class AstraCallsProvider implements WhatsAppProvider {
   }
 
   /**
-   * Garante que o AstraCalls chama a nossa URL. Compara sem registrar a URL
-   * (ela carrega o segredo). Imagem sem GET de webhook recebe POST de novo;
-   * o aviso de regravação sai uma vez por processo, não a cada volta.
+   * Garante que o AstraCalls chama a nossa URL e que o circuito de entrega
+   * está fechado. Compara sem registrar a URL (ela carrega o segredo).
+   * Imagem sem GET de webhook recebe POST de novo; o aviso de regravação
+   * sai uma vez por processo, não a cada volta.
+   *
+   * URL igual NÃO significa webhook vivo: depois de 100 falhas seguidas o
+   * AstraCalls grava `state: "disabled"` (`too many consecutive failures`)
+   * e não religa sozinho. `POST /webhook` responde 200 e não zera esse
+   * estado — o reset é `POST /webhooks/reenable` com corpo `{}`. O circuito
+   * aberto (`open`) também para a entrega. Os dois se resolvem por essa
+   * rota, sem logout e sem QR — a sessão do WhatsApp continua pareada.
    */
   async ensureWebhook(instanceId: string): Promise<void> {
     if (!this.webhookUrl) {
@@ -772,6 +783,12 @@ export class AstraCallsProvider implements WhatsAppProvider {
     } catch {
       return;
     }
+    await this.syncWebhookUrl(instanceId, sid);
+    await this.recoverWebhookCircuit(instanceId, sid);
+  }
+
+  private async syncWebhookUrl(instanceId: string, sid: string): Promise<void> {
+    if (!this.webhookUrl) return;
     let currentUrl: string | null = null;
     let consulted = false;
     try {
@@ -799,6 +816,42 @@ export class AstraCallsProvider implements WhatsAppProvider {
     } catch (err) {
       this.webhookReady.delete(instanceId);
       this.logger.warn({ instanceId, sid, event: "astracalls_webhook_set_failed", error: String(err) });
+    }
+  }
+
+  /**
+   * Religa o webhook quando o circuito está aberto ou desabilitado.
+   * Falha aqui não derruba a releitura: a próxima volta tenta de novo.
+   */
+  private async recoverWebhookCircuit(instanceId: string, sid: string): Promise<void> {
+    let payload: unknown | null = null;
+    try {
+      payload = await this.client.getWebhookStatus(sid);
+    } catch (err) {
+      this.logger.warn({ instanceId, event: "astracalls_webhook_status_falhou", error: String(err) });
+      return;
+    }
+    if (payload == null) return;
+    const circuit = readWebhookCircuit(payload);
+    if (!circuit.needsReset) return;
+    try {
+      await this.client.reenableWebhooks(sid);
+      this.logger.warn({
+        instanceId,
+        event: "astracalls_webhook_reativado",
+        estado: circuit.state,
+        motivo: circuit.disabledReason,
+        falhasSeguidas: circuit.consecutiveFailures,
+      });
+    } catch (err) {
+      this.logger.warn({
+        instanceId,
+        event: "astracalls_webhook_reativar_falhou",
+        estado: circuit.state,
+        motivo: circuit.disabledReason,
+        falhasSeguidas: circuit.consecutiveFailures,
+        error: String(err),
+      });
     }
   }
 
@@ -853,7 +906,7 @@ export class AstraCallsProvider implements WhatsAppProvider {
       return { messages: [], edits: [], truncated: false };
     }
     const chats = Array.isArray(rawChats) ? rawChats : unwrapAstraList(rawChats);
-    const candidates: string[] = [];
+    const candidates: Array<{ jid: string; timestampMs: number | null }> = [];
     for (const chat of chats) {
       const record = asRecord(chat);
       if (!record) continue;
@@ -861,12 +914,16 @@ export class AstraCallsProvider implements WhatsAppProvider {
       if (!jid) continue;
       const normalized = normalizeJid(jid);
       if (chatIsIgnored(normalized, asString(record.type))) continue;
-      const ts = messageTimestampMs(record.timestamp);
+      const ts = chatActivityMs(record);
       if (ts != null && ts < sinceMs) continue;
-      candidates.push(jid);
+      candidates.push({ jid, timestampMs: ts });
     }
-    const selected = candidates.slice(0, Math.max(0, opts.maxChats));
-    let truncated = candidates.length > selected.length;
+    // O teto corta os MAIS RECENTES, não os primeiros da lista: a ordem do
+    // AstraCalls não é contrato, e um chip com mais chats ativos que o teto
+    // deixava os movimentados de fora.
+    const picked = selectChatsByRecentActivity(candidates, opts.maxChats);
+    const selected = picked.jids;
+    let truncated = picked.truncated;
     const messages: NormalizedMessage[] = [];
     const edits: AstraEditEvent[] = [];
     const seen = new Set<string>();

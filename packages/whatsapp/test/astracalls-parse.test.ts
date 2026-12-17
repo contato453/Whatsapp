@@ -171,6 +171,161 @@ describe("parseInboundMessage — extração do raw", () => {
     expect(msg?.media?.filename).toBe("contrato.pdf");
   });
 
+  it("desembrulha efêmera, view-once, vídeo circular e resposta de botão em vez de descartar", () => {
+    const base = {
+      chat: "120363000000000000@g.us",
+      sender: "556799999999@s.whatsapp.net",
+      type: "unknown",
+      timestamp: "2026-12-17T18:30:00.000Z",
+    };
+    const ephemeral = parseInboundMessage(
+      "inst",
+      {
+        ...base,
+        id: "EFEMERA",
+        raw: { ephemeralMessage: { message: { conversation: "some em 24h" } } },
+      },
+      noDownload,
+    );
+    expect(ephemeral?.type).toBe("text");
+    expect(ephemeral?.content).toBe("some em 24h");
+    expect(ephemeral?.timestamp.toISOString()).toBe("2026-12-17T18:30:00.000Z");
+
+    const viewOnce = parseInboundMessage(
+      "inst",
+      {
+        ...base,
+        id: "VIEW",
+        raw: {
+          viewOnceMessageV2: {
+            message: { imageMessage: { mimetype: "image/jpeg", caption: "olha" } },
+          },
+        },
+      },
+      noDownload,
+    );
+    expect(viewOnce?.type).toBe("image");
+    expect(viewOnce?.content).toBe("olha");
+    expect(viewOnce?.media?.mimeType).toBe("image/jpeg");
+
+    const extension = parseInboundMessage(
+      "inst",
+      {
+        ...base,
+        id: "VIEWEXT",
+        raw: {
+          ephemeralMessage: {
+            message: {
+              viewOnceMessageV2Extension: {
+                message: { videoMessage: { mimetype: "video/mp4", caption: "video" } },
+              },
+            },
+          },
+        },
+      },
+      noDownload,
+    );
+    expect(extension?.type).toBe("video");
+    expect(extension?.content).toBe("video");
+
+    const ptv = parseInboundMessage(
+      "inst",
+      {
+        ...base,
+        id: "PTV",
+        raw: { ptvMessage: { mimetype: "video/mp4", seconds: 8 } },
+      },
+      noDownload,
+    );
+    expect(ptv?.type).toBe("video");
+    expect(ptv?.media?.mimeType).toBe("video/mp4");
+    expect(ptv?.mediaDurationSeconds).toBe(8);
+
+    const botao = parseInboundMessage(
+      "inst",
+      {
+        ...base,
+        id: "BOTAO",
+        raw: {
+          ephemeralMessage: {
+            message: {
+              buttonsResponseMessage: { selectedButtonId: "op1", selectedDisplayText: "Sim, confirmo" },
+            },
+          },
+        },
+      },
+      noDownload,
+    );
+    expect(botao?.type).toBe("text");
+    expect(botao?.content).toBe("Sim, confirmo");
+
+    const lista = parseInboundMessage(
+      "inst",
+      {
+        ...base,
+        id: "LISTA",
+        raw: {
+          listResponseMessage: {
+            title: "Contábil",
+            singleSelectReply: { selectedRowId: "row-1" },
+          },
+        },
+      },
+      noDownload,
+    );
+    expect(lista?.content).toBe("Contábil");
+
+    const modelo = parseInboundMessage(
+      "inst",
+      {
+        ...base,
+        id: "MODELO",
+        raw: { templateButtonReplyMessage: { selectedId: "btn-1", selectedDisplayText: "Quero renovar" } },
+      },
+      noDownload,
+    );
+    expect(modelo?.content).toBe("Quero renovar");
+
+    const interativa = parseInboundMessage(
+      "inst",
+      {
+        ...base,
+        id: "INTERATIVA",
+        raw: { interactiveResponseMessage: { body: { text: "Opção A" } } },
+      },
+      noDownload,
+    );
+    expect(interativa?.content).toBe("Opção A");
+
+    const viewOnceV1 = parseInboundMessage(
+      "inst",
+      {
+        ...base,
+        id: "VIEW1",
+        raw: { viewOnceMessage: { message: { conversation: "uma vez" } } },
+      },
+      noDownload,
+    );
+    expect(viewOnceV1?.content).toBe("uma vez");
+  });
+
+  it("protocolo sem conteúdo continua fora da conversa", () => {
+    expect(
+      parseInboundMessage(
+        "inst",
+        {
+          chat: "556799999999@s.whatsapp.net",
+          id: "PROTO",
+          sender: "556799999999@s.whatsapp.net",
+          type: "unknown",
+          timestamp: 1788183258000,
+          raw: { protocolMessage: { type: 0 } },
+        },
+        noDownload,
+      ),
+    ).toBeNull();
+  });
+
   it("mensagem simples (sem raw) não quebra e não inventa citação", () => {
     const msg = parseInboundMessage(
       "inst",

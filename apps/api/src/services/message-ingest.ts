@@ -364,14 +364,24 @@ export class MessageIngestService {
     }
 
     /**
-     * Conversa arquivada CONTINUA ARQUIVADA quando chega mensagem — de
-     * propósito, e diferente do WhatsApp do celular: o chip de backup recebe
-     * as mesmas conversas o tempo todo, e desarquivar sozinho encheria a
-     * Inbox de novo todo dia. A mensagem é gravada normalmente (o histórico
-     * fica completo, legível pela busca), mas a conversa não conta como não
-     * lida para ninguém (a contagem por usuário descarta arquivada) nem muda
-     * de status — o status congela junto com o arquivamento e volta a reagir
-     * quando alguém desarquivar.
+     * Mensagem de ENTRADA ao vivo numa conversa arquivada desarquiva, como
+     * no celular: senão o grupo continua com `archivedAt` preenchido, a
+     * lista da Inbox não mostra, e o não lido (derivado, e só de conversa
+     * não arquivada) fica em zero — a equipe vê a mensagem no WhatsApp e
+     * acha que o AZVCHAT não recebeu.
+     *
+     * Três casos continuam arquivados de propósito:
+     * - histórico (`historical`): importar 30 dias não pode esvaziar o
+     *   arquivo;
+     * - número de backup: ele recebe as mesmas conversas o dia inteiro, e
+     *   desarquivar sozinho encheria a Inbox de novo todo dia;
+     * - mensagem que não é a mais nova: backfill fora de ordem não mexe
+     *   no estado atual da conversa.
+     *
+     * Não há coluna de não lidas para incrementar. Com `archivedAt` nulo,
+     * a conta por usuário (`conversation-reads`) passa a ver as entradas
+     * acima da marca, e o `message:new` que o instance-manager emite em
+     * seguida coloca a conversa de volta na lista aberta.
      */
     const isArchived = conversation.archivedAt != null;
     // Mensagem ANTIGA chegando fora de ordem — o caso normal do backfill de
@@ -384,19 +394,25 @@ export class MessageIngestService {
     // esta guarda nunca muda o comportamento de sempre.
     const isNewestKnown =
       !conversation.lastMessageAt || message.timestamp >= conversation.lastMessageAt;
+    const unarchive =
+      isArchived && isInbound && !historical && isNewestKnown
+        ? await this.shouldUnarchiveOnInbound(message.instanceId, conversation.id)
+        : false;
     if (isNewestKnown) {
       await this.prisma.conversation.update({
         where: { id: conversation.id },
         data: {
           lastMessageAt: message.timestamp,
           lastMessagePreview: preview,
-          ...(isInbound && !isArchived && !historical
+          ...(unarchive ? { archivedAt: null, archivedByUserId: null } : {}),
+          ...(isInbound && (!isArchived || unarchive) && !historical
             ? {
                 // Não há contador para incrementar: o não lido é POR USUÁRIO e
                 // sai derivado da marca de leitura de cada um
                 // (`lib/conversation-reads.ts`). Incrementar uma coluna da
                 // conversa era o que fazia a leitura de um apagar o aviso de
-                // todos os outros.
+                // todos os outros. Desarquivar é o que faz essa conta passar
+                // a incluir a mensagem — arquivada é excluída da consulta.
                 // Mensagem do cliente devolve a conversa para a fila: concluída
                 // reabre, e "AG. Cliente" deixa de fazer sentido — a espera
                 // acabou no momento em que ele respondeu.
@@ -409,6 +425,13 @@ export class MessageIngestService {
             : {}),
         },
       });
+      if (unarchive) {
+        this.logger.info({
+          instanceId: message.instanceId,
+          conversationId: conversation.id,
+          event: "conversation_unarchived_on_inbound",
+        });
+      }
     }
 
     this.logger.info({
@@ -420,6 +443,30 @@ export class MessageIngestService {
     });
 
     return { conversationId: conversation.id, messageId: created.message.id, isNewMessage: true };
+  }
+
+  /**
+   * Número de backup fica arquivado mesmo com mensagem nova: é o chip
+   * reserva, e desarquivar a cada entrada devolveria a Inbox inteira.
+   * Falha na consulta não desarquiva — perder a mensagem seria pior, mas
+   * esvaziar o arquivo do backup por um erro de leitura também.
+   */
+  private async shouldUnarchiveOnInbound(instanceId: string, conversationId: string): Promise<boolean> {
+    try {
+      const instance = await this.prisma.whatsAppInstance.findUnique({
+        where: { id: instanceId },
+        select: { isBackup: true },
+      });
+      return instance?.isBackup !== true;
+    } catch (err) {
+      this.logger.warn({
+        instanceId,
+        conversationId,
+        event: "conversation_unarchive_lookup_failed",
+        error: String(err),
+      });
+      return false;
+    }
   }
 
   /**

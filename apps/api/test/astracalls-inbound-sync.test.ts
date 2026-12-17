@@ -28,7 +28,7 @@ interface Pull {
   maxChats: number;
 }
 
-function montar(opts: { syncedAt: Date | null }) {
+function montar(opts: { syncedAt: Date | null; watchMaxChats?: number }) {
   const pulls: Pull[] = [];
   let soltarImportacao: (() => void) | null = null;
   let segurarProxima = false;
@@ -84,6 +84,7 @@ function montar(opts: { syncedAt: Date | null }) {
     historyDays: 30,
     intervalMs: 120_000,
     liveWindowMs: 15 * MINUTO,
+    watchMaxChats: opts.watchMaxChats,
   });
   return {
     sync,
@@ -164,5 +165,17 @@ describe("releitura do AstraCalls", () => {
     await (t.sync as unknown as { tick(): Promise<void> }).tick();
     expect(Date.now() - t.pulls[0]!.since.getTime()).toBe(20 * MINUTO);
     expect(t.linha.astracallsSyncedAt!.getTime()).toBe(Date.now());
+    expect(t.pulls[0]!.maxChats).toBe(200);
+  });
+
+  it("o teto da releitura é configurável e não passa de 400", async () => {
+    const marca = new Date(Date.now() - 2 * MINUTO);
+    const configurado = montar({ syncedAt: marca, watchMaxChats: 150 });
+    await (configurado.sync as unknown as { tick(): Promise<void> }).tick();
+    expect(configurado.pulls[0]!.maxChats).toBe(150);
+
+    const estourado = montar({ syncedAt: marca, watchMaxChats: 900 });
+    await (estourado.sync as unknown as { tick(): Promise<void> }).tick();
+    expect(estourado.pulls[0]!.maxChats).toBe(400);
   });
 });

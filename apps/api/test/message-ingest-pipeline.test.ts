@@ -71,7 +71,9 @@ function inboundText(externalMessageId: string, content: string, timestamp: Date
  * "ainda não existe" antes de qualquer uma delas criar, exatamente como
  * duas mensagens do mesmo lote do `messages.upsert`.
  */
-function buildHarness(options: { existingConversation?: Record<string, unknown> } = {}) {
+function buildHarness(
+  options: { existingConversation?: Record<string, unknown>; isBackup?: boolean } = {},
+) {
   let conversation: Record<string, unknown> | null = options.existingConversation ?? null;
   const messages = new Map<string, Record<string, unknown>>();
 
@@ -114,7 +116,11 @@ function buildHarness(options: { existingConversation?: Record<string, unknown> 
       },
     },
     whatsAppInstance: {
-      findUnique: async () => ({ departmentId: null, defaultAssigneeId: null, isBackup: false }),
+      findUnique: async () => ({
+        departmentId: null,
+        defaultAssigneeId: null,
+        isBackup: options.isBackup === true,
+      }),
     },
     message: {
       findUnique: async ({ where }: { where: { conversationId_externalMessageId: { externalMessageId: string } } }) =>
@@ -353,5 +359,98 @@ describe("ingestão: falha ao SALVAR mídia (não só ao baixar)", () => {
     const metadata = messageCreates[0]?.metadata as Record<string, unknown> | undefined;
     expect(metadata?.[MEDIA_DOWNLOAD_FAILED_METADATA_KEY]).toBe(true);
     expect(recorded.errors.some((e) => e.event === "media_save_failed")).toBe(true);
+  });
+});
+
+describe("ingestão: mensagem ao vivo em conversa arquivada", () => {
+  const arquivada = {
+    id: "conv-1",
+    assignedUserId: "user-1",
+    assignedToAll: false,
+    archivedAt: new Date("2026-12-01T12:00:00.000Z"),
+    archivedByUserId: "user-x",
+    lastMessageAt: new Date("2026-12-01T11:00:00.000Z"),
+    status: "resolved",
+    title: "Grupo Implantação",
+    externalChatId: "120363000@g.us",
+    whatsappInstanceId: INSTANCE_ID,
+    type: "group",
+  };
+
+  function mensagemGrupo(
+    id: string,
+    timestamp: Date,
+    extra: { historical?: boolean; direction?: "inbound" | "outbound" } = {},
+  ) {
+    return {
+      ...inboundText(id, "mensagem nova do cliente", timestamp),
+      externalChatId: "120363000@g.us",
+      chatType: "group" as const,
+      senderExternalId: "5511888@s.whatsapp.net",
+      historical: extra.historical,
+      direction: extra.direction ?? ("inbound" as const),
+    };
+  }
+
+  it("entrada ao vivo desarquiva, reabre e libera o não lido da lista", async () => {
+    const { service, getConversation } = buildHarness({ existingConversation: { ...arquivada } });
+    const agora = new Date("2026-12-17T18:00:00.000Z");
+
+    const result = await service.ingest(mensagemGrupo("wamid-viva", agora), { organizationId: "org-1" });
+
+    expect(result?.isNewMessage).toBe(true);
+    const conversation = getConversation();
+    expect(conversation?.archivedAt).toBeNull();
+    expect(conversation?.archivedByUserId).toBeNull();
+    expect(conversation?.status).toBe("open");
+    expect(conversation?.lastMessageAt).toBe(agora);
+    expect(recorded.conversationUpdates.some((update) => update.archivedAt === null)).toBe(true);
+  });
+
+  it("histórico não desarquiva nem reabre", async () => {
+    const { service, getConversation } = buildHarness({ existingConversation: { ...arquivada } });
+    const agora = new Date("2026-12-17T18:00:00.000Z");
+
+    await service.ingest(mensagemGrupo("wamid-hist", agora, { historical: true }), { organizationId: "org-1" });
+
+    const conversation = getConversation();
+    expect(conversation?.archivedAt).toEqual(arquivada.archivedAt);
+    expect(conversation?.status).toBe("resolved");
+  });
+
+  it("número de backup continua arquivado", async () => {
+    const { service, getConversation } = buildHarness({
+      existingConversation: { ...arquivada },
+      isBackup: true,
+    });
+
+    await service.ingest(mensagemGrupo("wamid-backup", new Date("2026-12-17T18:00:00.000Z")), {
+      organizationId: "org-1",
+    });
+
+    expect(getConversation()?.archivedAt).toEqual(arquivada.archivedAt);
+    expect(getConversation()?.status).toBe("resolved");
+  });
+
+  it("mensagem mais antiga que a última conhecida não desarquiva", async () => {
+    const { service, getConversation } = buildHarness({ existingConversation: { ...arquivada } });
+
+    await service.ingest(mensagemGrupo("wamid-velha", new Date("2026-11-01T10:00:00.000Z")), {
+      organizationId: "org-1",
+    });
+
+    expect(getConversation()?.archivedAt).toEqual(arquivada.archivedAt);
+    expect(recorded.conversationUpdates).toHaveLength(0);
+  });
+
+  it("saída nossa em conversa arquivada não desarquiva", async () => {
+    const { service, getConversation } = buildHarness({ existingConversation: { ...arquivada } });
+
+    await service.ingest(
+      mensagemGrupo("wamid-nossa", new Date("2026-12-17T18:00:00.000Z"), { direction: "outbound" }),
+      { organizationId: "org-1" },
+    );
+
+    expect(getConversation()?.archivedAt).toEqual(arquivada.archivedAt);
   });
 });

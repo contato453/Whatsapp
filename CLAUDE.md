@@ -1032,14 +1032,53 @@ Controllers, services, banco e frontend consomem **só** a interface `WhatsAppPr
   bate com a sessão nova do "Novo QR Code", ou se o limite global de 300 req/min do
   IP do AstraCalls devolve 429 e o circuit breaker daquela sessão abre — o número
   segue "conectado" (o status vem do SSE) e o envio continua, porque enviar não passa
-  pelo webhook. O verificador (`services/astracalls-inbound-sync.ts`) a cada 2 min
-  reconcilia o sid, regrava o webhook e lê `GET /chats` + mensagens guardadas. Mensagem
-  dentro de 15 min segue o caminho ao vivo (automação uma vez; duplicata não dispara
+  pelo webhook. Pior: depois de 100 falhas seguidas o AstraCalls grava o webhook
+  como `state: "disabled"` (`disabledReason: "too many consecutive failures"`) e
+  **não religa sozinho** — a URL continua a mesma, então só comparar a URL achava
+  que estava tudo certo (CHIP CS ESCRITÓRIO, 17/12/2026: 158 falhas, 93% das
+  mensagens só na releitura). O circuito aberto (`state: "open"`) também segura
+  a entrega por 5 minutos. No connect e em cada volta do verificador,
+  `ensureWebhook` lê `GET /api/sessions/{sid}/webhooks/status` e, se o pior
+  estado for `disabled` ou `open`, chama `POST /api/sessions/{sid}/webhooks/reenable`
+  com corpo `{}` (verificado na API real: `POST /webhook` responde 200 e NÃO
+  zera `disabled`; o reenable devolve `{"status":"ok"}` e o status passa a
+  `closed` com `consecutiveFailures` 0 na hora; 404 da rota antiga é ignorado)
+  e registra `astracalls_webhook_reativado`. Sem logout e sem QR.
+  O verificador (`services/astracalls-inbound-sync.ts`) a cada 2 min
+  reconcilia o sid, regrava o webhook, religa o circuito e lê `GET /chats` +
+  mensagens guardadas. A lista é ordenada pela atividade mais recente **antes**
+  do corte (`selectChatsByRecentActivity`): o teto antigo de 80 chats, na ordem
+  em que o AstraCalls devolvia, deixava conversa ativa de fora (o CS passou de
+  125 no dia). O padrão agora é 200, configurável por `ASTRACALLS_WATCH_MAX_CHATS`
+  (teto 400, o mesmo da importação). Mensagem dentro de 15 min segue o caminho ao
+  vivo (automação uma vez; duplicata não dispara
   de novo). O resto, e a importação dos últimos 30 dias ao conectar ou pelo botão
   "Importar mensagens" (admin, em Conexões), entra com `metadata.historical` e não
   reabre conversa concluída nem dispara automação, saudação, IA, follow-up, Maya ou
   CRM. A tela de Conexões mostra a última mensagem recebida. Variáveis opcionais:
-  `ASTRACALLS_HISTORY_DAYS`, `ASTRACALLS_INBOUND_SYNC_MS`, `ASTRACALLS_LIVE_WINDOW_MINUTES`.
+  `ASTRACALLS_HISTORY_DAYS`, `ASTRACALLS_INBOUND_SYNC_MS`, `ASTRACALLS_LIVE_WINDOW_MINUTES`,
+  `ASTRACALLS_WATCH_MAX_CHATS`.
+- **MENSAGEM EMBRULHADA DO WHATSMEOW NÃO PODE SER DESCARTADA.** O webhook e a
+  releitura trazem o `raw` com `ephemeralMessage`, `viewOnceMessage`,
+  `viewOnceMessageV2`, `viewOnceMessageV2Extension` e o vídeo circular
+  (`ptvMessage`). Sem desembrulhar, o topo chega `unknown` sem texto e sem
+  mídia, `parseInboundMessage` devolve null e a mensagem some em silêncio —
+  o mesmo destino da resposta a botão, lista, modelo ou interativa
+  (`buttonsResponseMessage`, `listResponseMessage`, `templateButtonReplyMessage`,
+  `interactiveResponseMessage`). `unwrapWhatsmeowMessage` /
+  `displayFromWhatsmeow` (`packages/whatsapp/src/astracalls/parse.ts`) tiram o
+  invólucro e classificam, no mesmo espírito do `unwrapMessage` do Baileys.
+  `messageTimestampMs` também aceita data ISO: a releitura tratava string não
+  numérica como "sem hora" e pulava a mensagem.
+- **MENSAGEM DE ENTRADA AO VIVO DESARQUIVA.** Conversa arquivada que recebe
+  mensagem nova de entrada (não histórica) volta para a Inbox: `archivedAt` e
+  `archivedByUserId` zeram, o status reabre como em conversa normal e o
+  `message:new` / `conversation:updated` seguintes a recolocam na lista. O
+  não lido não tem coluna para incrementar — ele é por usuário e a consulta
+  (`conversation-reads`) ignora arquivada, então desarquivar é o que faz o
+  aviso aparecer. Histórico (`historical: true`) não desarquiva nem dispara
+  alerta. Número de backup continua arquivado: ele recebe as mesmas conversas
+  o dia inteiro. Coberto em `message-ingest-pipeline.test.ts`.
 - **A RELEITURA NUNCA PARA, E O DEPLOY NÃO REIMPORTA 30 DIAS** (relato de 16/12/2026,
   "as mensagens estão demorando a chegar"). Com o webhook falhando, a mensagem só
   entra pela releitura de 2 minutos, e ela pulava o número enquanto a importação
@@ -2478,13 +2517,17 @@ nível?" por igualdade é um lugar onde o papel novo perde acesso em silêncio (
   acrescentar uma chamada a `deps.provider` quebra esse teste de propósito.
 - Mensagem apagada mantém a linha (`deletedAt`) para histórico/auditoria — não faça
   `delete` físico.
-- **Conversa arquivada NÃO desarquiva com mensagem nova** — de propósito, e diferente
-  do WhatsApp do celular: o número de backup recebe as mesmas conversas o dia inteiro
-  e desarquivaria tudo sozinho. A mensagem é gravada (histórico completo, acha pela
-  busca), mas não conta como não lida para ninguém, não reabre status e não volta
-  para a lista de quem está com a Inbox aberta (o frontend filtra pelo `archivedAt`
-  do payload). Mensagem agendada em conversa arquivada ainda é enviada — compromisso
-  com o cliente — e também não desarquiva.
+- **Conversa arquivada desarquiva quando chega mensagem de ENTRADA ao vivo** — igual
+  ao celular. Sem isso o grupo seguia com `archivedAt` preenchido, fora da lista, e
+  o não lido (que só conta conversa não arquivada) ficava em zero: a equipe via a
+  mensagem no WhatsApp e achava que o AZVCHAT não tinha recebido (CHIP IMPLANTAÇÃO,
+  17/12/2026). O `message:new` seguinte traz `archivedAt` nulo e a Inbox reinsere a
+  linha. **Três exceções:** mensagem histórica (`historical: true`) não desarquiva
+  nem gera alerta; número de **backup** continua arquivado (ele recebe as mesmas
+  conversas o dia inteiro e esvaziar o arquivo encheria a Inbox de novo); mensagem
+  mais antiga que a última conhecida não mexe no estado. Mensagem agendada em
+  conversa arquivada ainda é enviada — compromisso com o cliente — e também não
+  desarquiva (não passa por este caminho).
 - **Toda contagem ou listagem nova de `Conversation`/`Message` precisa excluir
   arquivadas** (`archivedAt: null`), POR CIMA do escopo de `access.ts` — nunca no
   lugar dele. Hoje excluem: lista da Inbox, todos os blocos do dashboard (cards,
