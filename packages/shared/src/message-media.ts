@@ -17,6 +17,44 @@ export function isMediaDownloadFailed(metadata: unknown): boolean {
 }
 
 /**
+ * Marca de "o ARQUIVO desta mensagem foi apagado do servidor pela rotina de
+ * guarda de mídia", no `metadata`, com o instante em ISO.
+ *
+ * Existe porque, em 17/12/2026, o disco da VPS lotou e as mídias eram quase
+ * tudo o que ocupava. Os chips de BACKUP recebem cópia do que chega nos outros
+ * números, as conversas deles nascem arquivadas, e a mídia velha deles é a que
+ * menos faz falta — por decisão do escritório, sai depois de
+ * `MEDIA_RETENTION_BACKUP_DAYS` (ver `services/media-retention.ts`).
+ *
+ * A MENSAGEM fica: texto, legenda, autor e data continuam no histórico. Some
+ * só o arquivo, e por isso a marca é diferente de `mediaDownloadFailed` — lá o
+ * arquivo nunca chegou e talvez valha reprocessar; aqui ele existiu e foi
+ * apagado de propósito, e a bolha precisa dizer isso em vez de parecer defeito.
+ */
+export const MEDIA_PURGED_METADATA_KEY = "mediaPurgedAt";
+
+export function isMediaPurged(metadata: unknown): boolean {
+  if (!metadata || typeof metadata !== "object") return false;
+  const value = (metadata as Record<string, unknown>)[MEDIA_PURGED_METADATA_KEY];
+  return typeof value === "string" && value.length > 0;
+}
+
+/**
+ * Grava a marca PRESERVANDO o resto do `metadata` (ver `withAudioMp3Key`) e
+ * tira as chaves de storage que apontavam para arquivos que também saíram —
+ * o MP3 convertido e o original do áudio gravado —, senão a rota de download
+ * tentaria ler arquivo que não existe mais.
+ */
+export function withMediaPurged(metadata: unknown, at: Date): Record<string, unknown> {
+  const base =
+    metadata && typeof metadata === "object" ? { ...(metadata as Record<string, unknown>) } : {};
+  delete base[AUDIO_MP3_METADATA_KEY];
+  delete base.originalMediaUrl;
+  base[MEDIA_PURGED_METADATA_KEY] = at.toISOString();
+  return base;
+}
+
+/**
  * Chave do storage do MP3 já convertido deste áudio, no `metadata`.
  *
  * Existe para o mesmo áudio não ser convertido a cada download: a equipe baixa

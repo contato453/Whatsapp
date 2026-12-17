@@ -99,6 +99,17 @@ const envSchema = z.object({
   // mesmo número, antes de subir byte nenhum. Apertar ou soltar o limite
   // real continua sendo coisa do `.env` da VPS.
   MEDIA_MAX_SIZE: z.coerce.number().default(DEFAULT_MEDIA_MAX_SIZE),
+  /**
+   * Depois de quantos dias o ARQUIVO de mídia dos chips de BACKUP sai do
+   * servidor (a mensagem fica). Padrão 90, decidido pelo escritório em
+   * 17/12/2026, depois de o disco lotar. `0` desliga. O padrão mora aqui, e
+   * não só no `.env`, porque o compose da VPS é allowlist de variáveis: uma
+   * que não esteja lá nunca chega ao container. Ver `services/media-retention.ts`.
+   */
+  MEDIA_RETENTION_BACKUP_DAYS: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z.coerce.number().int().min(0).max(3650).default(90),
+  ),
   LOG_LEVEL: z.string().default("info"),
 
   /**

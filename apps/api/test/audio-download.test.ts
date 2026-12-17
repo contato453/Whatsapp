@@ -38,6 +38,11 @@ function storageFake(inicial: Record<string, Buffer> = {}) {
       if (!achado) throw new Error("Arquivo inexistente");
       return achado;
     },
+    async remove(key) {
+      const achado = arquivos.get(key);
+      arquivos.delete(key);
+      return achado?.length ?? 0;
+    },
   };
   return { storage, arquivos, saves: () => saves };
 }

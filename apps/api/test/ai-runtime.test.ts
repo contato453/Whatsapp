@@ -185,6 +185,7 @@ function scenario(options: { config?: (config: ReturnType<typeof defaultAiAgentC
   const files = new Map<string, Buffer>();
   const media = {
     save: async () => "nao-usado",
+    remove: async () => 0,
     read: async (key: string) => {
       const data = files.get(key);
       if (!data) throw new Error("arquivo inexistente");

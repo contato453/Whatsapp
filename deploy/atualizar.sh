@@ -88,6 +88,12 @@ log "Subindo os containers (stack azvchat2 — nunca a docker-compose.prod.yml)"
 # ficam em volumes nomeados e sobrevivem ao restart.
 compose up -d --build
 
+# Cada build deixa de 1 a 2 GB de cache e de imagem antiga para trás, e
+# foi isso que encheu o disco em 17/12/2026 (ver o topo do script). Roda
+# aqui, com os containers novos já de pé, para nunca apagar a imagem que
+# ainda está servindo. `|| true`: a limpeza nunca torna o deploy vermelho.
+bash "$RAIZ/deploy/limpar-sobras-docker.sh" || true
+
 log "Estado dos containers"
 compose ps
 

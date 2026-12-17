@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 /**
@@ -12,6 +12,12 @@ export interface MediaStorage {
   save(data: Buffer, options: { instanceId: string; extension?: string }): Promise<string>;
   /** Lê o arquivo pela chave retornada em save(). */
   read(key: string): Promise<Buffer>;
+  /**
+   * Apaga o arquivo e devolve quantos bytes liberou. Arquivo que já não
+   * existe devolve 0, sem erro: quem apaga é a rotina de guarda de mídia, e
+   * repetir a remoção depois de uma falha no meio não pode virar exceção.
+   */
+  remove(key: string): Promise<number>;
 }
 
 export class LocalMediaStorage implements MediaStorage {
@@ -29,12 +35,28 @@ export class LocalMediaStorage implements MediaStorage {
   }
 
   async read(key: string): Promise<Buffer> {
+    return readFile(this.resolveKey(key));
+  }
+
+  async remove(key: string): Promise<number> {
+    const resolved = this.resolveKey(key);
+    try {
+      const { size } = await stat(resolved);
+      await unlink(resolved);
+      return size;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return 0;
+      throw err;
+    }
+  }
+
+  /** A mesma guarda contra path traversal para ler e para apagar. */
+  private resolveKey(key: string): string {
     const resolved = path.resolve(this.baseDir, key);
-    // Proteção contra path traversal
     if (!resolved.startsWith(path.resolve(this.baseDir) + path.sep)) {
       throw new Error("Chave de mídia inválida");
     }
-    return readFile(resolved);
+    return resolved;
   }
 }
 

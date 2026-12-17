@@ -17,6 +17,7 @@ import { AutomationEngine } from "./services/automation/engine.js";
 import { AutomationWorker } from "./services/automation/worker.js";
 import { FollowUpScheduler } from "./services/follow-up-scheduler.js";
 import { BroadcastWorker } from "./services/broadcast-worker.js";
+import { MediaRetentionWorker } from "./services/media-retention.js";
 import { SessionScheduleWatcher } from "./services/session-schedule-watcher.js";
 import { createAzevedoOsClient } from "./services/azevedo-os-client.js";
 import { createSecretCipher } from "./lib/ai-secrets.js";
@@ -215,6 +216,17 @@ async function main(): Promise<void> {
   broadcastWorker.start();
   maya.start();
 
+  // Apaga o ARQUIVO da mídia velha dos chips de backup (a mensagem fica).
+  // Nasceu do disco lotado de 17/12/2026 — ver services/media-retention.ts.
+  const mediaRetention = new MediaRetentionWorker(
+    prisma,
+    storage,
+    audit,
+    logger.child({ module: "media-retention" }),
+    config.MEDIA_RETENTION_BACKUP_DAYS,
+  );
+  mediaRetention.start();
+
   // Avisa e encerra as abas quando o horário de uso fecha. A API já recusa
   // requisição fora do horário; sem este vigia, a aba parada continuaria
   // recebendo mensagem pelo socket sem nunca perguntar nada ao servidor.
@@ -240,6 +252,7 @@ async function main(): Promise<void> {
       followUpScheduler.stop();
       broadcastWorker.stop();
       maya.stop();
+      mediaRetention.stop();
       sessionScheduleWatcher.stop();
       aiRuntime.stop();
       await provider.shutdownAll();

@@ -85,6 +85,7 @@ function setup(
     logger: pino({ level: "silent" }),
     media: {
       save: async () => "nao-usado",
+      remove: async () => 0,
       read: async (key: string) => {
         const data = files.get(key);
         if (!data) throw new Error("arquivo inexistente");

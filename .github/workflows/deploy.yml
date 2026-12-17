@@ -198,6 +198,12 @@ jobs:
           # em volume nomeado e sobrevivem ao restart.
           docker compose -f docker-compose.azvchat2.yml --env-file .env.azvchat2 up -d --build
 
+          echo "==> Limpando as sobras de build (cache e imagens sem nome — nunca volumes)"
+          # O mesmo passo do deploy/atualizar.sh: sem ele, cada deploy deixa
+          # de 1 a 2 GB para trás, e foi isso que encheu o disco da VPS em
+          # 17/12/2026. Falhar aqui não pode tornar o deploy vermelho.
+          bash deploy/limpar-sobras-docker.sh || true
+
           echo "==> Estado dos containers"
           docker compose -f docker-compose.azvchat2.yml --env-file .env.azvchat2 ps
           REMOTO

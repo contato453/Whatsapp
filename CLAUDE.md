@@ -1481,7 +1481,8 @@ que não abre, então fica por preencher, e a atendente vê.
 
 `.env` na raiz (modelo em `.env.example`): `DATABASE_URL`, `API_PORT`, `API_HOST`,
 `WEB_ORIGIN` (CORS), `JWT_SECRET`, `JWT_EXPIRES_IN`, `WHATSAPP_SESSION_DIR`,
-`WHATSAPP_PROXY_URL` (opcional), `MEDIA_DIR`, `MEDIA_MAX_SIZE`, `NEXT_PUBLIC_API_URL`,
+`WHATSAPP_PROXY_URL` (opcional), `MEDIA_DIR`, `MEDIA_MAX_SIZE`,
+`MEDIA_RETENTION_BACKUP_DAYS` (opcional, padrão 90 — ver a seção 13), `NEXT_PUBLIC_API_URL`,
 `LOG_LEVEL`.
 
 - **Dev**: `pnpm install` → `cp .env.example .env` → `pnpm db:migrate` → `pnpm db:seed`
@@ -1499,6 +1500,19 @@ que não abre, então fica por preencher, e a atendente vê.
   VPS. Como os dois arquivos da stack ficam **fora do Git**, o script **recusa e sai com
   erro** quando não os encontra: rodá-lo do clone errado (o `/root/Whatsapp`, que serve a
   stack morta) precisa falhar alto, e não subir a stack errada em silêncio.
+- **Todo deploy limpa as sobras de build** (`deploy/limpar-sobras-docker.sh`, chamado pelo
+  `atualizar.sh` e pelo `deploy.yml` logo depois do `up --build`). Em 17/12/2026 o disco da VPS
+  chegou a 100% (136 MB livres) e as mensagens passaram a demorar para carregar: cada
+  `--build` deixava de 1 a 2 GB de cache e de imagem antiga, nada as apagava, e só o
+  `docker builder prune` daquele dia devolveu 8,6 GB. O script guarda 2 GB de cache (sem ele o
+  próximo build recompilaria tudo), apaga só imagens SEM NOME (sem `-a`) e **nunca toca em
+  volume** — banco, mídias e sessões do WhatsApp. Falhar nele nunca torna o deploy vermelho.
+  **Cuidado com o painel da Hostinger**: ele mostrou 94% enquanto o `df` dizia 100%, porque
+  não desconta os ~5% que o Linux reserva para o root, e o banco, que roda no container com
+  outro usuário, não alcança essa reserva. A régua é o `df -h /`, e o `verificar.sh` acusa
+  pendência a partir de 90%. O que sobra crescendo é a mídia (`azvchat2_media_store`, 58 GB
+  naquele dia, de 250 a 450 MB por dia): nada no sistema apaga mídia, e excluir um número
+  apaga as conversas dele do banco mas deixa a pasta de mídia dele no disco.
 - **Deploy por SSH** (`.github/workflows/deploy.yml`, opcional): dispara quando o CI da
   branch padrão fecha verde; um deploy por vez, nunca cancelado no meio. O job roda no
   environment `production` — `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY` (e os opcionais
@@ -2296,6 +2310,26 @@ nível?" por igualdade é um lugar onde o papel novo perde acesso em silêncio (
   texto e sem arquivo, com log `message_without_content_skipped`. É a trava final contra o
   próximo formato que o WhatsApp inventar — não dá para prever qual será, dá para garantir
   que ele não suje a conversa com "Mídia indisponível".
+- **A MÍDIA DOS CHIPS DE BACKUP SAI DO SERVIDOR DEPOIS DE 90 DIAS, E A MENSAGEM FICA.**
+  `services/media-retention.ts` (`MediaRetentionWorker`, uma volta por hora, a primeira 5 min
+  depois do boot, no máximo 5.000 mensagens por volta) apaga o ARQUIVO das mensagens mais velhas
+  que `MEDIA_RETENTION_BACKUP_DAYS` (padrão 90; `0` desliga) nos números com `isBackup`, põe
+  `mediaUrl` nulo e grava `metadata.mediaPurgedAt` (`MEDIA_PURGED_METADATA_KEY`, no shared), e a
+  bolha diz "Arquivo removido do servidor pelo prazo de guarda do chip de backup" em vez de
+  "Mídia indisponível". Nasceu do disco lotado de 17/12/2026 (ver a seção 11): a mídia era 58 GB
+  dos 86 usados, nada no sistema apagava mídia, e o escritório decidiu começar pelos chips de
+  backup, cujas conversas nascem arquivadas e repetem o que chega nos outros números. **É
+  irreversível por decisão**: não há cópia em outro lugar. Regras que não são opcionais: (1) a
+  marca `isBackup` decide TUDO — marcar um chip de atendimento como backup apaga a mídia velha
+  dele na volta seguinte; (2) só sai arquivo da pasta do PRÓPRIO número, nunca a mídia de
+  resposta rápida ou de disparo, que é compartilhada; (3) arquivo que outra mensagem também usa
+  (o encaminhamento reaproveita a chave do storage) fica, com a mensagem junto; (4) o banco é
+  atualizado ANTES de o arquivo sair, porque na ordem inversa uma falha no meio deixaria
+  mensagem apontando para arquivo inexistente, e o pior caso desta ordem é um arquivo órfão;
+  (5) saem junto o MP3 convertido e o original do áudio gravado, e as chaves deles somem do
+  `metadata`. Auditoria `media.retention_purged` por número e por volta, com a contagem e os
+  bytes. `MediaStorage` ganhou `remove(key)`, que devolve os bytes liberados e trata arquivo
+  inexistente como 0. Coberto por `apps/api/test/media-retention.test.ts`.
 - **"MÍDIA INDISPONÍVEL" NA TELA NÃO SIGNIFICA QUE O ARQUIVO SUMIU DO WHATSAPP** — o cliente
   seguia vendo o PDF/imagem no celular dele o tempo todo, só o AZVCHAT ficava cego. O
   download da mídia (`message.media.download()`, com `reuploadRequest` do Baileys por

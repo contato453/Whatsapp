@@ -170,6 +170,24 @@ for url in "$API_URL/health" "$APP_URL/login"; do
   fi
 done
 
+titulo "Disco"
+# O painel da Hostinger mostra o uso sobre o disco inteiro; o `df` mostra
+# o que de fato sobra. A diferença são os ~5% que o Linux reserva para o
+# root, e o banco, que roda no container com outro usuário, não os
+# alcança: em 17/12/2026 o painel dizia 94% e o banco já não tinha onde
+# gravar. Por isso a régua aqui é o `df`, e 90% já é pendência.
+uso_disco="$(df -P / 2>/dev/null | awk 'NR==2 {gsub("%","",$5); print $5}')"
+livre_disco="$(df -h / 2>/dev/null | awk 'NR==2 {print $4}')"
+if [ -z "$uso_disco" ]; then
+  aviso "não consegui ler o uso do disco"
+elif [ "$uso_disco" -ge 90 ]; then
+  falta "disco em ${uso_disco}% (${livre_disco} livres). Rode: bash deploy/limpar-sobras-docker.sh — e veja o que mais ocupa com: docker system df"
+elif [ "$uso_disco" -ge 80 ]; then
+  aviso "disco em ${uso_disco}% (${livre_disco} livres): acima de 90% o banco começa a falhar"
+else
+  ok "disco em ${uso_disco}% (${livre_disco} livres)"
+fi
+
 titulo "Veredito"
 if [ "$PENDENCIAS" -eq 0 ]; then
   echo "  Produção está no commit ${local_sha:0:9}, containers recriados depois dele e respondendo."
