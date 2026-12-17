@@ -707,6 +707,9 @@ POST   /automation-templates/:key/use   { departmentId, whatsappInstanceId }
 GET    /automation-executions[?conversationId=]   GET /automation-executions/:id
        (lista geral: só fluxos visíveis; por conversa: execução de fluxo alheio sai redigida)
 
+GET    /system/disk          (admin; uso do disco do servidor na conta do `df` — é a faixa
+       de disco cheio, ver a seção 11)
+
 GET    /search              GET /audit-logs
 GET    /reports/agents?from=&to=[&departmentId=<uuid|none>][&instanceId=<uuid>]
        (os dois filtros aceitam LISTA, somam dentro de si e CRUZAM entre si —
@@ -751,7 +754,8 @@ sempre `RealtimeEvents.X`:
 `conversation:updated`, `conversation:read`, `group:participants`, `note:new`,
 `conversation:pinned-items`, `conversation:automation`, `instance:status`,
 `instance:qr`, `scheduled:pending`,
-`session:closing`, `session:closed`, `ai:session`, `ai:budget-alert`, `quality:run`.
+`session:closing`, `session:closed`, `ai:session`, `ai:budget-alert`, `quality:run`,
+`system:disk`.
 
 `quality:run` (`{ run }`) carrega o estado de um disparo de análise do Quality (na fila →
 transcrevendo → analisando → concluída/falhou) e vai para `org:<organizationId>`, a sala de
@@ -1482,7 +1486,8 @@ que não abre, então fica por preencher, e a atendente vê.
 `.env` na raiz (modelo em `.env.example`): `DATABASE_URL`, `API_PORT`, `API_HOST`,
 `WEB_ORIGIN` (CORS), `JWT_SECRET`, `JWT_EXPIRES_IN`, `WHATSAPP_SESSION_DIR`,
 `WHATSAPP_PROXY_URL` (opcional), `MEDIA_DIR`, `MEDIA_MAX_SIZE`,
-`MEDIA_RETENTION_BACKUP_DAYS` (opcional, padrão 90 — ver a seção 13), `NEXT_PUBLIC_API_URL`,
+`MEDIA_RETENTION_BACKUP_DAYS` e `MEDIA_RETENTION_VIDEO_DAYS` (opcionais, padrão 90 — ver a
+seção 13), `NEXT_PUBLIC_API_URL`,
 `LOG_LEVEL`.
 
 - **Dev**: `pnpm install` → `cp .env.example .env` → `pnpm db:migrate` → `pnpm db:seed`
@@ -1513,6 +1518,14 @@ que não abre, então fica por preencher, e a atendente vê.
   pendência a partir de 90%. O que sobra crescendo é a mídia (`azvchat2_media_store`, 58 GB
   naquele dia, de 250 a 450 MB por dia): nada no sistema apaga mídia, e excluir um número
   apaga as conversas dele do banco mas deixa a pasta de mídia dele no disco.
+- **Aviso de disco cheio na tela do administrador**, a partir de `DISK_ALERT_PERCENT` (90%,
+  `packages/shared/src/system-disk.ts`). `services/disk-watcher.ts` mede a pasta de mídia a
+  cada 5 minutos com `statfs` (chamada de sistema, não varre arquivo), na MESMA conta do `df`
+  (`diskUsedPercent`, que não trata a reserva do root como livre), e emite `system:disk` para a
+  sala de administrador enquanto estiver acima, e uma vez com `alert: false` ao voltar para
+  baixo, que é o que apaga a faixa. A tela também pergunta na carga (`GET /system/disk`, fixo
+  em admin). A faixa (`components/system/disk-alert.tsx`) fecha, mas volta se o número subir.
+  Log `disk_space_low` na entrada e a cada hora enquanto durar.
 - **Deploy por SSH** (`.github/workflows/deploy.yml`, opcional): dispara quando o CI da
   branch padrão fecha verde; um deploy por vez, nunca cancelado no meio. O job roda no
   environment `production` — `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY` (e os opcionais
@@ -2310,6 +2323,14 @@ nível?" por igualdade é um lugar onde o papel novo perde acesso em silêncio (
   texto e sem arquivo, com log `message_without_content_skipped`. É a trava final contra o
   próximo formato que o WhatsApp inventar — não dá para prever qual será, dá para garantir
   que ele não suje a conversa com "Mídia indisponível".
+- **VÍDEO DE QUALQUER NÚMERO TAMBÉM SAI DEPOIS DE 90 DIAS** (`MEDIA_RETENTION_VIDEO_DAYS`,
+  padrão 90; `0` desliga), pela mesma rotina e com as mesmas garantias da regra de backup logo
+  abaixo. Decisão de 17/12/2026, no mesmo dia: vídeo é o tipo que mais pesa e o que a equipe
+  menos reabre meses depois; nos números de atendimento, foto, áudio e PDF ficam, porque são os
+  que viram comprovante. As regras moram em `mediaRetentionRules` (`MediaRetentionRule`: motivo,
+  prazo, só backup ou todos, tipos), o motivo vai para `metadata.mediaPurgedReason` e a bolha diz
+  qual foi (`MEDIA_PURGE_REASON_LABELS`). Marca sem motivo é das primeiras remoções e vale como
+  `backup`. Só `Message.type = "video"`: vídeo mandado como DOCUMENTO não entra.
 - **A MÍDIA DOS CHIPS DE BACKUP SAI DO SERVIDOR DEPOIS DE 90 DIAS, E A MENSAGEM FICA.**
   `services/media-retention.ts` (`MediaRetentionWorker`, uma volta por hora, a primeira 5 min
   depois do boot, no máximo 5.000 mensagens por volta) apaga o ARQUIVO das mensagens mais velhas

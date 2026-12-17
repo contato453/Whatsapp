@@ -110,6 +110,16 @@ const envSchema = z.object({
     (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
     z.coerce.number().int().min(0).max(3650).default(90),
   ),
+  /**
+   * Depois de quantos dias o arquivo de VÍDEO de QUALQUER número sai do
+   * servidor (a mensagem fica). Padrão 90, decidido em 17/12/2026: vídeo é o
+   * que mais pesa e o que menos se reabre meses depois. `0` desliga. Mesmo
+   * motivo do padrão no código que a variável de cima.
+   */
+  MEDIA_RETENTION_VIDEO_DAYS: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z.coerce.number().int().min(0).max(3650).default(90),
+  ),
   LOG_LEVEL: z.string().default("info"),
 
   /**

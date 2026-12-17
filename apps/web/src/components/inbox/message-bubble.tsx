@@ -36,7 +36,8 @@ import {
   EDIT_CONTENT_UNAVAILABLE_LABEL,
   isEditContentUnavailable,
   isEditableMessageType,
-  isMediaPurged,
+  MEDIA_PURGE_REASON_LABELS,
+  readMediaPurgeReason,
   isWithinEditWindow,
   AI_ATTACHMENT_INSIGHT_TITLES,
   quotedPreviewText,
@@ -370,15 +371,12 @@ function MediaContent({
   }, [message.id, message.hasMedia, isVisual, isAudio, isVideo]);
 
   if (!message.hasMedia) {
-    // Arquivo apagado de propósito pela guarda de mídia dos chips de backup
-    // (services/media-retention.ts na API): dizer isso, senão a bolha parece
+    // Arquivo apagado de propósito pela guarda de mídia (chips de backup e
+    // vídeos velhos; services/media-retention.ts na API): dizer isso, senão a bolha parece
     // defeito e alguém vai investigar um arquivo que não volta.
-    if (isMediaPurged(message.metadata)) {
-      return (
-        <p className="text-xs italic opacity-70">
-          Arquivo removido do servidor pelo prazo de guarda do chip de backup
-        </p>
-      );
+    const purgeReason = readMediaPurgeReason(message.metadata);
+    if (purgeReason) {
+      return <p className="text-xs italic opacity-70">{MEDIA_PURGE_REASON_LABELS[purgeReason]}</p>;
     }
     return (
       <p className="text-xs italic opacity-70">

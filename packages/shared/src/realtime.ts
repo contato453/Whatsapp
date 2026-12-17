@@ -119,6 +119,13 @@ export const RealtimeEvents = {
    * Carrega o disparo inteiro, nunca um patch: a tela troca a linha da lista.
    */
   QualityRun: "quality:run",
+  /**
+   * O disco do servidor passou de `DISK_ALERT_PERCENT` — ou voltou para baixo
+   * dele, e aí o evento vem com `alert: false` para a faixa SUMIR sem reload.
+   * Vai para a sala da organização (só administradores a ouvem). Carrega a
+   * leitura inteira (`DiskStatusDto`), nunca um patch.
+   */
+  SystemDisk: "system:disk",
 } as const;
 
 /** Estado de um disparo de análise do Quality. Só administradores ouvem. */
