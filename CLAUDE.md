@@ -1499,6 +1499,19 @@ que não abre, então fica por preencher, e a atendente vê.
   VPS. Como os dois arquivos da stack ficam **fora do Git**, o script **recusa e sai com
   erro** quando não os encontra: rodá-lo do clone errado (o `/root/Whatsapp`, que serve a
   stack morta) precisa falhar alto, e não subir a stack errada em silêncio.
+- **Todo deploy limpa as sobras de build** (`deploy/limpar-sobras-docker.sh`, chamado pelo
+  `atualizar.sh` e pelo `deploy.yml` logo depois do `up --build`). Em 17/12/2026 o disco da VPS
+  chegou a 100% (136 MB livres) e as mensagens passaram a demorar para carregar: cada
+  `--build` deixava de 1 a 2 GB de cache e de imagem antiga, nada as apagava, e só o
+  `docker builder prune` daquele dia devolveu 8,6 GB. O script guarda 2 GB de cache (sem ele o
+  próximo build recompilaria tudo), apaga só imagens SEM NOME (sem `-a`) e **nunca toca em
+  volume** — banco, mídias e sessões do WhatsApp. Falhar nele nunca torna o deploy vermelho.
+  **Cuidado com o painel da Hostinger**: ele mostrou 94% enquanto o `df` dizia 100%, porque
+  não desconta os ~5% que o Linux reserva para o root, e o banco, que roda no container com
+  outro usuário, não alcança essa reserva. A régua é o `df -h /`, e o `verificar.sh` acusa
+  pendência a partir de 90%. O que sobra crescendo é a mídia (`azvchat2_media_store`, 58 GB
+  naquele dia, de 250 a 450 MB por dia): nada no sistema apaga mídia, e excluir um número
+  apaga as conversas dele do banco mas deixa a pasta de mídia dele no disco.
 - **Deploy por SSH** (`.github/workflows/deploy.yml`, opcional): dispara quando o CI da
   branch padrão fecha verde; um deploy por vez, nunca cancelado no meio. O job roda no
   environment `production` — `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY` (e os opcionais
