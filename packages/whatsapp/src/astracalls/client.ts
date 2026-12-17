@@ -212,6 +212,34 @@ export class AstraCallsClient {
   }
 
   /**
+   * Circuito de entrega (`closed` | `open` | `disabled`). 404/405 = imagem
+   * antiga sem o endpoint: quem chama segue sem reativar. Não desconecta
+   * a sessão — o WhatsApp continua pareado.
+   */
+  async getWebhookStatus(sid: string): Promise<unknown | null> {
+    try {
+      return await this.request<unknown>("GET", `/api/sessions/${sid}/webhooks/status`);
+    } catch (err) {
+      if (err instanceof AstraCallsHttpError && (err.status === 404 || err.status === 405)) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * Zera o circuit breaker e religa webhook desabilitado.
+   *
+   * Verificado na API real (17/12/2026): `POST /webhook` responde 200 e
+   * NÃO tira o webhook de `state: "disabled"`. Quem religa é
+   * `POST /webhooks/reenable` com corpo `{}`, que devolve
+   * `{"status":"ok"}` e passa o estado para `closed` com
+   * `consecutiveFailures` 0 na hora. Sem `webhookId` vale para todos os
+   * webhooks da sessão. Não faz logout nem pede QR.
+   */
+  reenableWebhooks(sid: string): Promise<{ status?: string }> {
+    return this.request<{ status?: string }>("POST", `/api/sessions/${sid}/webhooks/reenable`, {});
+  }
+
+  /**
    * Mensagens guardadas de um chat. A rota nova é
    * `/chats/{id}/messages`; imagem antiga pode só ter
    * `/messages?chatId=`. `raw=true` que a imagem recusa (400) é tentado de

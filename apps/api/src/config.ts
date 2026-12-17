@@ -85,6 +85,16 @@ const envSchema = z.object({
     z.coerce.number().int().min(1).max(24 * 60).default(15),
   ),
   /**
+   * Quantos chats a releitura periódica visita por número, depois de
+   * ordenar pela atividade mais recente. Padrão 200: o corte fixo de 80
+   * deixava conversa ativa de fora. Teto 400, o mesmo da importação
+   * completa. Linha vazia no `.env` usa o padrão.
+   */
+  ASTRACALLS_WATCH_MAX_CHATS: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z.coerce.number().int().min(1).max(400).default(200),
+  ),
+  /**
    * Diretório onde o AstraCalls grava os MP3 das chamadas, compartilhado com
    * a API por volume (ex.: `/recordings`). Só serve para a ferramenta de
    * EXCLUSÃO de gravações por período liberar espaço na VPS — sem ele, a

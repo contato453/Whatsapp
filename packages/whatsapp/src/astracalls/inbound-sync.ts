@@ -67,16 +67,132 @@ export function chatIsIgnored(jid: string, kind: string | null): boolean {
   return jid.endsWith("@newsletter") || jid.endsWith("@broadcast");
 }
 
-/** Timestamp do AstraCalls em milissegundos. Aceita número, string numérica e segundos. */
+/**
+ * Timestamp do AstraCalls em milissegundos.
+ * Aceita número, string numérica, segundos e data ISO (`2026-12-17T22:00:00Z`).
+ * A releitura descarta a mensagem quando isto devolve null: uma string ISO
+ * caía fora e a conversa ativa sumia da volta.
+ */
 export function messageTimestampMs(raw: unknown): number | null {
-  const value =
-    typeof raw === "number"
-      ? raw
-      : typeof raw === "string" && raw.trim() !== "" && Number.isFinite(Number(raw))
-        ? Number(raw)
-        : null;
-  if (value == null || !Number.isFinite(value) || value <= 0) return null;
+  if (raw instanceof Date) return positiveMs(raw.getTime());
+  if (typeof raw === "number") return epochToMs(raw);
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const numeric = Number(trimmed);
+  if (Number.isFinite(numeric)) return epochToMs(numeric);
+  const parsed = Date.parse(trimmed);
+  return positiveMs(parsed);
+}
+
+function epochToMs(value: number): number | null {
+  if (!Number.isFinite(value) || value <= 0) return null;
   return value > 1e12 ? value : value * 1000;
+}
+
+function positiveMs(value: number): number | null {
+  if (!Number.isFinite(value) || value <= 0) return null;
+  return value;
+}
+
+/** Atividade do chat na lista do AstraCalls. A chave varia entre versões da imagem. */
+export function chatActivityMs(record: Record<string, unknown>): number | null {
+  for (const key of ["timestamp", "lastMessageAt", "conversationTimestamp", "t"]) {
+    const ms = messageTimestampMs(record[key]);
+    if (ms != null) return ms;
+  }
+  return null;
+}
+
+/**
+ * Corta a releitura DEPOIS de ordenar pela atividade mais recente.
+ * A lista do AstraCalls não vem garantida nesse ordem: cortar os primeiros
+ * N deixava conversa ativa de fora quando o chip passava do teto.
+ * Sem timestamp vai para o fim — não empurra uma conversa com hora conhecida.
+ */
+export function selectChatsByRecentActivity(
+  chats: Array<{ jid: string; timestampMs: number | null }>,
+  maxChats: number,
+): { jids: string[]; truncated: boolean } {
+  const ranked = chats
+    .map((chat, index) => ({ ...chat, index }))
+    .sort((a, b) => {
+      const ta = a.timestampMs ?? Number.NEGATIVE_INFINITY;
+      const tb = b.timestampMs ?? Number.NEGATIVE_INFINITY;
+      if (tb !== ta) return tb - ta;
+      return a.index - b.index;
+    });
+  const limit = Number.isFinite(maxChats) ? Math.max(0, Math.trunc(maxChats)) : 0;
+  const selected = ranked.slice(0, limit);
+  return {
+    jids: selected.map((chat) => chat.jid),
+    truncated: ranked.length > selected.length,
+  };
+}
+
+export interface WebhookCircuitSnapshot {
+  /** `disabled` (desligou de vez) ou `open` (circuit breaker em cooldown). */
+  needsReset: boolean;
+  state: string | null;
+  disabledReason: string | null;
+  consecutiveFailures: number | null;
+}
+
+const WEBHOOK_CIRCUIT_RANK: Record<string, number> = { closed: 0, open: 1, disabled: 2 };
+/** `open` e `disabled` pedem reenable. `closed` não. */
+const WEBHOOK_CIRCUIT_RESET_RANK = WEBHOOK_CIRCUIT_RANK.open ?? 1;
+
+/**
+ * Lê o `GET /api/sessions/{sid}/webhooks/status` do AstraCalls.
+ * O topo já traz o pior webhook; ainda assim olhamos cada item, porque uma
+ * imagem pode mandar o agregado `closed` e o webhook real `disabled`.
+ * `open` e `disabled` pedem `POST /webhooks/reenable` — gravar a URL de
+ * novo não zera o circuito, e ele não volta sozinho depois de 100 falhas.
+ */
+export function readWebhookCircuit(payload: unknown): WebhookCircuitSnapshot {
+  const empty: WebhookCircuitSnapshot = {
+    needsReset: false,
+    state: null,
+    disabledReason: null,
+    consecutiveFailures: null,
+  };
+  const root = asPlainRecord(payload);
+  if (!root) return empty;
+  const candidates = [root];
+  if (Array.isArray(root.webhooks)) {
+    for (const item of root.webhooks) {
+      const record = asPlainRecord(item);
+      if (record) candidates.push(record);
+    }
+  }
+  let best: WebhookCircuitSnapshot | null = null;
+  let bestRank = -1;
+  for (const candidate of candidates) {
+    const state = typeof candidate.state === "string" ? candidate.state.toLowerCase() : null;
+    const rank = state != null ? (WEBHOOK_CIRCUIT_RANK[state] ?? -1) : -1;
+    if (rank < 0) continue;
+    const failures =
+      typeof candidate.consecutiveFailures === "number" && Number.isFinite(candidate.consecutiveFailures)
+        ? candidate.consecutiveFailures
+        : null;
+    const reason = typeof candidate.disabledReason === "string" && candidate.disabledReason
+      ? candidate.disabledReason
+      : null;
+    const worse =
+      best == null ||
+      rank > bestRank ||
+      (rank === bestRank && (failures ?? -1) > (best.consecutiveFailures ?? -1));
+    if (!worse) continue;
+    bestRank = rank;
+    best = { needsReset: rank >= WEBHOOK_CIRCUIT_RESET_RANK, state, disabledReason: reason, consecutiveFailures: failures };
+  }
+  return best ?? empty;
+}
+
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
 }
 
 /**

@@ -313,7 +313,7 @@ describe("mensagem nova em conversa arquivada (ingestão)", () => {
     media: null,
   };
 
-  it("não desarquiva e não mexe no status", async () => {
+  it("entrada ao vivo desarquiva e reabre, sem coluna de não lidas", async () => {
     const service = ingestHarness(
       // `lastMessageAt` claramente ANTES da mensagem que está chegando —
       // `inbound.timestamp` é fixado no carregamento do arquivo, e sem
@@ -327,12 +327,14 @@ describe("mensagem nova em conversa arquivada (ingestão)", () => {
     const result = await service.ingest(inbound, { organizationId: "org-1" });
     expect(result?.isNewMessage).toBe(true);
     const update = recorded.conversationUpdates[0]?.data as Record<string, unknown>;
-    // A mensagem é gravada e o preview anda — o histórico fica completo...
+    // A mensagem é gravada, o preview anda e a conversa volta para a
+    // Inbox. O não lido não tem coluna: zerar `archivedAt` é o que faz a
+    // conta por usuário passar a incluir esta entrada.
     expect(update.lastMessageAt).toBeInstanceOf(Date);
-    // ...mas nada de trazer a conversa de volta: sem reabrir status e sem
-    // tocar no arquivamento.
-    expect(update).not.toHaveProperty("status");
-    expect(update).not.toHaveProperty("archivedAt");
+    expect(update.archivedAt).toBeNull();
+    expect(update.archivedByUserId).toBeNull();
+    expect(update.status).toBe("open");
+    expect(update).not.toHaveProperty("unreadCount");
   });
 
   it("na conversa NÃO arquivada o comportamento de sempre continua", async () => {
@@ -400,9 +402,12 @@ describe("número de backup (ingestão e papéis)", () => {
     );
     const created = recorded.conversationCreates[0]?.data as Record<string, unknown>;
     expect(created.archivedAt).toBeInstanceOf(Date);
-    // Nascida arquivada: sem responsável padrão e sem reabrir status.
+    // Nascida arquivada: sem responsável padrão, sem reabrir status e sem
+    // desarquivar — o chip de backup receberia a mesma conversa todo dia.
     const update = recorded.conversationUpdates[0]?.data as Record<string, unknown>;
     expect(update).not.toHaveProperty("unreadCount");
+    expect(update).not.toHaveProperty("archivedAt");
+    expect(update).not.toHaveProperty("status");
   });
 
   function instancePrisma(): PrismaClient {
