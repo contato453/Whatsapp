@@ -14,6 +14,7 @@ import { conversationAudience } from "../../realtime/socket.js";
 import { buildPreview } from "../../services/message-ingest.js";
 import type { AppDeps } from "../../types.js";
 import { serializeIntegrationToken } from "./serialize.js";
+import { registerReadApiRoutes } from "./read-api.js";
 
 // Anexa o token autenticado à requisição, para o handler não repetir a busca.
 declare module "fastify" {
@@ -595,4 +596,5 @@ export function registerIntegrationTokenAdminRoutes(app: FastifyInstance, deps: 
 export function integrationMessageApiRoutes(app: FastifyInstance, deps: AppDeps): void {
   registerIntegrationSendRoute(app, deps);
   registerIntegrationTokenAdminRoutes(app, deps);
+  registerReadApiRoutes(app, deps);
 }
