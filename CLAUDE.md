@@ -639,6 +639,10 @@ POST   /integrations/messages           (token de máquina, NÃO sessão; ver a 
         desconectada/excluída 409, idempotência de 24h, rate limit por token 429.
         Reaproveita o caminho do envio manual — não expõe leitura nenhuma)
 
+GET    /integrations/read/users                       (chave de LEITURA de máquina; ver a seção 27)
+GET    /integrations/read/conversations?userId=&match=sent|assigned|any&from=&to=&page=&limit=
+GET    /integrations/read/conversations/:id/messages?from=&to=&page=&limit=
+
 GET    /ai/providers                 PUT /ai/providers/:provider   (admin; a chave sobe UMA vez,
 POST   /ai/providers/:provider/test  POST /ai/providers/:provider/disconnect   volta só o hint)
 GET    /ai/providers/:provider/models[?refresh=1]   GET /ai/providers/:provider/billing
@@ -5024,3 +5028,39 @@ ESSE endereço em todo evento daquela chamada, apagando-o no `call-ended`. Só v
 a chamada de SAÍDA: a recebida continua seguindo o `peer`, porque ali não há conversa de
 origem. As conversas duplicadas criadas antes da correção ficam como estão (fundir
 conversa mexe em nota, etiqueta e CRM); arquive-as.
+
+## 27. API de leitura por chave de máquina (estudo do atendimento)
+
+Desde 18/12/2026, a pedido do Lincoln. Dá a um sistema de fora (hoje, o canal do
+Claude que estuda o atendimento da equipe; depois, o supervisor de relacionamento)
+acesso **só de leitura** às conversas, por HTTPS, sem abrir o Postgres para a
+internet e sem usar o login de uma pessoa. Código:
+`apps/api/src/modules/integrations/read-api.ts`; teste: `apps/api/test/read-api.test.ts`.
+
+- **Tabela própria, `ReadApiKey`** (migration `20261218040000_read_api_keys`), separada
+  de `IntegrationToken`: aquele ENVIA amarrado a um número, este LÊ a organização
+  inteira, e uma tabela só deixaria um erro de configuração trocar um pelo outro.
+  Guarda só o sha256; prefixo `azvr_`.
+- **A primeira chave nasceu na própria migration** (só o hash), porque não há tela de
+  cadastro e daqui não se chega ao banco da VPS. O texto dela fica com o canal que a
+  gerou. Revogar é `UPDATE read_api_keys SET active = false` no banco; chave nova é
+  migration nova com outro hash. Não há tela de propósito: é acesso de organização
+  inteira, e não deve ficar a um clique.
+- **Autenticação**: bearer, busca pelo índice do hash e comparação final com
+  `timingSafeEqual`. Sem chave, chave desconhecida e revogada respondem 401 sem dizer
+  qual. Rate limit de 120/min por chave.
+- **Alcance é a ORGANIZAÇÃO da chave, sem `access.ts`**: não há pessoa logada, então
+  não há recorte de número ou departamento. Quem tem a chave lê o que o admin lê,
+  inclusive conversa arquivada. Nada em `access.ts` mudou.
+- **Nada escreve em dado de atendimento.** Só GET; o único UPDATE é o contador de uso
+  da chave. Ler não marca conversa como lida, não dispara automação e **não pede
+  transcrição**: transcrever é chamada paga, então áudio sem transcrição gravada sai
+  com `transcription.status = "none"`.
+- **Cada acesso vai para o `AuditLog`** (`read_api.accessed`, com rota e filtros,
+  nunca conteúdo).
+- **Autor de cada mensagem**: `atendente` (saída com `sentByUserId`), `contato`
+  (entrada, com nome e telefone de quem escreveu, inclusive em grupo) e `sistema`
+  (saída sem pessoa: automação, IA, integração, disparo; `origin` traz
+  `metadata.origem`). Mensagem apagada sai sem texto. Usuários saem só como diretório
+  (id, nome, papel, status), nunca com e-mail.
+

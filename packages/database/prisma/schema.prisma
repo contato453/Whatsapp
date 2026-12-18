@@ -49,6 +49,7 @@ model Organization {
   personProfiles       PersonProfile[]
   pinnedItems          PinnedItem[]
   integrationTokens    IntegrationToken[]
+  readApiKeys          ReadApiKey[]
   automationFlows      AutomationFlow[]
   automationExecutions AutomationExecution[]
   followUpRules        FollowUpRule[]
@@ -1446,6 +1447,34 @@ model IntegrationToken {
   @@index([organizationId])
   @@index([whatsappInstanceId])
   @@map("integration_tokens")
+}
+
+/// Chave de LEITURA de máquina: dá a um sistema de fora (hoje, o canal do
+/// Claude que estuda o atendimento) acesso SÓ DE LEITURA às conversas da
+/// organização, por HTTPS, sem login de pessoa e sem porta de banco aberta.
+/// Separada de `IntegrationToken` de propósito: aquele é para ENVIAR, amarrado
+/// a um número; este é para LER, e ler nunca pode virar enviar por engano de
+/// configuração. Guardamos só o sha256 — o texto da chave nunca passa pelo
+/// banco nem pelo repositório.
+model ReadApiKey {
+  id             String    @id @default(uuid())
+  organizationId String
+  name           String
+  /// Prefixo visível ("azvr_xxxxxxxx"), para identificar a chave sem o segredo.
+  tokenPrefix    String
+  /// sha256 da chave inteira.
+  tokenHash      String    @unique
+  /// Revogar é desativar, nunca apagar.
+  active         Boolean   @default(true)
+  lastUsedAt     DateTime?
+  usageCount     Int       @default(0)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@map("read_api_keys")
 }
 
 /// Registro de envio por chave de idempotência. Quando o sistema externo tenta
