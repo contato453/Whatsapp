@@ -1074,15 +1074,11 @@ Controllers, services, banco e frontend consomem **só** a interface `WhatsAppPr
   invólucro e classificam, no mesmo espírito do `unwrapMessage` do Baileys.
   `messageTimestampMs` também aceita data ISO: a releitura tratava string não
   numérica como "sem hora" e pulava a mensagem.
-- **MENSAGEM DE ENTRADA AO VIVO DESARQUIVA.** Conversa arquivada que recebe
-  mensagem nova de entrada (não histórica) volta para a Inbox: `archivedAt` e
-  `archivedByUserId` zeram, o status reabre como em conversa normal e o
-  `message:new` / `conversation:updated` seguintes a recolocam na lista. O
-  não lido não tem coluna para incrementar — ele é por usuário e a consulta
-  (`conversation-reads`) ignora arquivada, então desarquivar é o que faz o
-  aviso aparecer. Histórico (`historical: true`) não desarquiva nem dispara
-  alerta. Número de backup continua arquivado: ele recebe as mesmas conversas
-  o dia inteiro. Coberto em `message-ingest-pipeline.test.ts`.
+- **CONVERSA ARQUIVADA NÃO VOLTA SOZINHA.** Mensagem nova, de qualquer
+  remetente, em grupo ou individual, é gravada e aparece ao abrir a conversa
+  (aba de arquivadas, busca), mas `archivedAt` não muda, o status não reabre, a
+  conversa não volta para a lista aberta e não conta como não lida. Só o botão
+  Desarquivar tira do arquivo. Ver a armadilha na seção 13.
 - **A RELEITURA NUNCA PARA, E O DEPLOY NÃO REIMPORTA 30 DIAS** (relato de 16/12/2026,
   "as mensagens estão demorando a chegar"). Com o webhook falhando, a mensagem só
   entra pela releitura de 2 minutos, e ela pulava o número enquanto a importação
@@ -2521,17 +2517,19 @@ nível?" por igualdade é um lugar onde o papel novo perde acesso em silêncio (
   acrescentar uma chamada a `deps.provider` quebra esse teste de propósito.
 - Mensagem apagada mantém a linha (`deletedAt`) para histórico/auditoria — não faça
   `delete` físico.
-- **Conversa arquivada desarquiva quando chega mensagem de ENTRADA ao vivo** — igual
-  ao celular. Sem isso o grupo seguia com `archivedAt` preenchido, fora da lista, e
-  o não lido (que só conta conversa não arquivada) ficava em zero: a equipe via a
-  mensagem no WhatsApp e achava que o AZVCHAT não tinha recebido (CHIP IMPLANTAÇÃO,
-  17/12/2026). O `message:new` seguinte traz `archivedAt` nulo e a Inbox reinsere a
-  linha. **Três exceções:** mensagem histórica (`historical: true`) não desarquiva
-  nem gera alerta; número de **backup** continua arquivado (ele recebe as mesmas
-  conversas o dia inteiro e esvaziar o arquivo encheria a Inbox de novo); mensagem
-  mais antiga que a última conhecida não mexe no estado. Mensagem agendada em
-  conversa arquivada ainda é enviada — compromisso com o cliente — e também não
-  desarquiva (não passa por este caminho).
+- **CONVERSA ARQUIVADA NÃO VOLTA SOZINHA — "Empresa arquivada, não deve voltar"
+  (Lincoln, 18/12/2026).** Mensagem nova, de qualquer remetente (cliente, equipe,
+  automação, histórico), em grupo ou individual, é gravada normalmente e aparece ao
+  abrir a conversa pela aba de arquivadas ou pela busca, mas `archivedAt` não muda,
+  o status congela (concluída não reabre), a conversa não volta para a lista aberta,
+  não conta como não lida, não toca som e não pisca o título. Só o botão Desarquivar
+  (`POST /conversations/:id/unarchive`) tira do arquivo. **Já foi o contrário por um
+  dia**: em 17/12/2026 (PR #127) a entrada ao vivo passou a desarquivar, para a
+  equipe não perder mensagem de grupo arquivado do CHIP IMPLANTAÇÃO; no dia seguinte
+  a implantação não conseguia manter grupo nenhum arquivado, porque cada mensagem do
+  cliente o trazia de volta. Não reintroduza o desarquivamento automático sem decisão
+  do escritório. Mensagem agendada em conversa arquivada ainda é enviada (compromisso
+  com o cliente) e também não desarquiva.
 - **Toda contagem ou listagem nova de `Conversation`/`Message` precisa excluir
   arquivadas** (`archivedAt: null`), POR CIMA do escopo de `access.ts` — nunca no
   lugar dele. Hoje excluem: lista da Inbox, todos os blocos do dashboard (cards,
