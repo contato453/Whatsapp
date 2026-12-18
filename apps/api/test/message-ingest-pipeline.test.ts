@@ -392,19 +392,38 @@ describe("ingestão: mensagem ao vivo em conversa arquivada", () => {
     };
   }
 
-  it("entrada ao vivo desarquiva, reabre e libera o não lido da lista", async () => {
+  it("entrada ao vivo grava a mensagem e a conversa continua arquivada", async () => {
     const { service, getConversation } = buildHarness({ existingConversation: { ...arquivada } });
     const agora = new Date("2026-12-17T18:00:00.000Z");
 
     const result = await service.ingest(mensagemGrupo("wamid-viva", agora), { organizationId: "org-1" });
 
+    // A mensagem entra e o preview anda (abrir a conversa mostra tudo)...
     expect(result?.isNewMessage).toBe(true);
     const conversation = getConversation();
-    expect(conversation?.archivedAt).toBeNull();
-    expect(conversation?.archivedByUserId).toBeNull();
-    expect(conversation?.status).toBe("open");
     expect(conversation?.lastMessageAt).toBe(agora);
-    expect(recorded.conversationUpdates.some((update) => update.archivedAt === null)).toBe(true);
+    // ...mas a empresa arquivada não volta, nem reabre o atendimento.
+    expect(conversation?.archivedAt).toEqual(arquivada.archivedAt);
+    expect(conversation?.archivedByUserId).toBe("user-x");
+    expect(conversation?.status).toBe("resolved");
+    expect(recorded.conversationUpdates.some((update) => "archivedAt" in update)).toBe(false);
+  });
+
+  it("conversa individual arquivada também continua arquivada", async () => {
+    const { service, getConversation } = buildHarness({
+      existingConversation: {
+        ...arquivada,
+        type: "individual",
+        externalChatId: CHAT_ID,
+      },
+    });
+
+    await service.ingest(inboundText("wamid-ind", "oi", new Date("2026-12-17T18:00:00.000Z")), {
+      organizationId: "org-1",
+    });
+
+    expect(getConversation()?.archivedAt).toEqual(arquivada.archivedAt);
+    expect(getConversation()?.status).toBe("resolved");
   });
 
   it("histórico não desarquiva nem reabre", async () => {

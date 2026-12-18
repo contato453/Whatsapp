@@ -313,7 +313,7 @@ describe("mensagem nova em conversa arquivada (ingestão)", () => {
     media: null,
   };
 
-  it("entrada ao vivo desarquiva e reabre, sem coluna de não lidas", async () => {
+  it("não desarquiva e não mexe no status", async () => {
     const service = ingestHarness(
       // `lastMessageAt` claramente ANTES da mensagem que está chegando —
       // `inbound.timestamp` é fixado no carregamento do arquivo, e sem
@@ -327,13 +327,12 @@ describe("mensagem nova em conversa arquivada (ingestão)", () => {
     const result = await service.ingest(inbound, { organizationId: "org-1" });
     expect(result?.isNewMessage).toBe(true);
     const update = recorded.conversationUpdates[0]?.data as Record<string, unknown>;
-    // A mensagem é gravada, o preview anda e a conversa volta para a
-    // Inbox. O não lido não tem coluna: zerar `archivedAt` é o que faz a
-    // conta por usuário passar a incluir esta entrada.
+    // A mensagem é gravada e o preview anda — o histórico fica completo...
     expect(update.lastMessageAt).toBeInstanceOf(Date);
-    expect(update.archivedAt).toBeNull();
-    expect(update.archivedByUserId).toBeNull();
-    expect(update.status).toBe("open");
+    // ...mas a conversa não volta: "empresa arquivada, não deve voltar".
+    expect(update).not.toHaveProperty("status");
+    expect(update).not.toHaveProperty("archivedAt");
+    expect(update).not.toHaveProperty("archivedByUserId");
     expect(update).not.toHaveProperty("unreadCount");
   });
 
