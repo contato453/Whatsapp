@@ -266,3 +266,152 @@ describe("agentServesDepartment — o departamento do agente decide onde ele ate
     expect(agentServesDepartment({ isGeneral: false, departmentIds: ["dep-a"] }, null)).toBe(true);
   });
 });
+
+describe("Drive da empresa — a pasta é sempre a da conversa", () => {
+  const recorded = (): Recorded => ({ tagUpserts: [], tagDeletes: [], notes: [], conversationUpdates: [], scheduled: [] });
+  function linked(): ActionEnvironment {
+    const environment = env({ azevedoOsEnabled: true });
+    environment.conversation.externalSource = "azevedo-os";
+    environment.conversation.externalReference = "empresa-da-conversa";
+    environment.config.canDo.capabilities.search_drive = true;
+    environment.config.canDo.capabilities.read_drive = true;
+    environment.config.canDo.capabilities.send_drive_pdf = true;
+    return environment;
+  }
+  function drive(calls: string[], file: { mimeType: string; sendable: boolean; text?: string }): AzevedoOsClient {
+    return {
+      async searchCompanyDrive(companyId: string, query: string) {
+        calls.push(`search:${companyId}:${query}`);
+        return {
+          folderConfigured: true,
+          truncated: false,
+          files: [{ id: "arquivoPdf0001", name: "Contrato Social.pdf", mimeType: "application/pdf", size: 10, modifiedAt: "2026-03-01T00:00:00Z", folder: "4 - LEGAL / 4.1 - CONTRATO", sendable: true }],
+        };
+      },
+      async downloadCompanyDriveFile(companyId: string, fileId: string) {
+        calls.push(`download:${companyId}:${fileId}`);
+        return { data: Buffer.from(file.text ?? "%PDF"), mimeType: file.mimeType, filename: "Contrato Social.pdf", sendable: file.sendable };
+      },
+    } as unknown as AzevedoOsClient;
+  }
+
+  it("procura na pasta da empresa da conversa, e o modelo não escolhe a empresa", async () => {
+    const calls: string[] = [];
+    const outcome = await executeTool(
+      { ...deps, prisma: fakePrisma(recorded()), azevedoOs: drive(calls, { mimeType: "application/pdf", sendable: true }) },
+      linked(),
+      { id: "c1", name: "search_company_drive", arguments: { query: "contrato social", companyId: "outra-empresa" } },
+      "live",
+    );
+    expect(outcome.executed).toBe(true);
+    expect(calls).toEqual(["search:empresa-da-conversa:contrato social"]);
+    expect(outcome.result).toContain("arquivoPdf0001");
+    expect(outcome.result).toContain("pode ser enviado");
+  });
+
+  it("sem empresa vinculada não procura nada", async () => {
+    const calls: string[] = [];
+    const environment = linked();
+    environment.conversation.externalReference = null;
+    const outcome = await executeTool(
+      { ...deps, prisma: fakePrisma(recorded()), azevedoOs: drive(calls, { mimeType: "application/pdf", sendable: true }) },
+      environment,
+      { id: "c1", name: "search_company_drive", arguments: { query: "contrato" } },
+      "live",
+    );
+    expect(outcome.executed).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("capacidade de enviar desligada recusa mesmo com a de ler ligada", async () => {
+    const calls: string[] = [];
+    const environment = linked();
+    environment.config.canDo.capabilities.send_drive_pdf = false;
+    const outcome = await executeTool(
+      { ...deps, prisma: fakePrisma(recorded()), azevedoOs: drive(calls, { mimeType: "application/pdf", sendable: true }) },
+      environment,
+      { id: "c1", name: "send_company_drive_file", arguments: { fileId: "arquivoPdf0001" } },
+      "live",
+    );
+    expect(outcome.executed).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("PDF vai para a fila do turno; o motor manda depois do texto", async () => {
+    const calls: string[] = [];
+    const environment = linked();
+    const outcome = await executeTool(
+      { ...deps, prisma: fakePrisma(recorded()), azevedoOs: drive(calls, { mimeType: "application/pdf", sendable: true }) },
+      environment,
+      { id: "c1", name: "send_company_drive_file", arguments: { fileId: "arquivoPdf0001" } },
+      "live",
+    );
+    expect(outcome.executed).toBe(true);
+    expect(environment.pendingFiles).toHaveLength(1);
+    expect(environment.pendingFiles?.[0]?.filename).toBe("Contrato Social.pdf");
+  });
+
+  it("arquivo que não é PDF não é enviado", async () => {
+    const environment = linked();
+    const outcome = await executeTool(
+      { ...deps, prisma: fakePrisma(recorded()), azevedoOs: drive([], { mimeType: "text/plain", sendable: false, text: "x" }) },
+      environment,
+      { id: "c1", name: "send_company_drive_file", arguments: { fileId: "arquivoDoc0001" } },
+      "live",
+    );
+    expect(outcome.executed).toBe(false);
+    expect(environment.pendingFiles ?? []).toHaveLength(0);
+  });
+
+  it("no testador nada entra na fila de envio", async () => {
+    const environment = linked();
+    const outcome = await executeTool(
+      { ...deps, prisma: fakePrisma(recorded()), azevedoOs: drive([], { mimeType: "application/pdf", sendable: true }) },
+      environment,
+      { id: "c1", name: "send_company_drive_file", arguments: { fileId: "arquivoPdf0001" } },
+      "dryRun",
+    );
+    expect(outcome.executed).toBe(true);
+    expect(environment.pendingFiles ?? []).toHaveLength(0);
+  });
+
+  it("lê documento do Google exportado em texto", async () => {
+    const outcome = await executeTool(
+      { ...deps, prisma: fakePrisma(recorded()), azevedoOs: drive([], { mimeType: "text/plain", sendable: false, text: "Cláusula 1: o capital social é de R$ 10.000,00." }) },
+      linked(),
+      { id: "c1", name: "read_company_drive_file", arguments: { fileId: "arquivoDoc0001" } },
+      "live",
+    );
+    expect(outcome.executed).toBe(true);
+    expect(outcome.result).toContain("capital social");
+  });
+
+  it("arquivo de outra empresa volta como recusa, sem detalhe", async () => {
+    const { AzevedoOsError } = await import("../src/services/azevedo-os-client.js");
+    const azevedoOs = {
+      async downloadCompanyDriveFile() {
+        throw new AzevedoOsError("not_found");
+      },
+    } as unknown as AzevedoOsClient;
+    const outcome = await executeTool(
+      { ...deps, prisma: fakePrisma(recorded()), azevedoOs },
+      linked(),
+      { id: "c1", name: "read_company_drive_file", arguments: { fileId: "arquivoDeOutra1" } },
+      "live",
+    );
+    expect(outcome.executed).toBe(false);
+    expect(outcome.blockedReason).toContain("não está na pasta desta empresa");
+  });
+
+  it("id de arquivo torto é recusado antes de chamar o Portal", async () => {
+    const calls: string[] = [];
+    const outcome = await executeTool(
+      { ...deps, prisma: fakePrisma(recorded()), azevedoOs: drive(calls, { mimeType: "application/pdf", sendable: true }) },
+      linked(),
+      { id: "c1", name: "read_company_drive_file", arguments: { fileId: "../../outra" } },
+      "live",
+    );
+    expect(outcome.executed).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+});

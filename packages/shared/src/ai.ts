@@ -491,6 +491,9 @@ export const AI_TOOL_NAMES = [
   "transfer_to_human",
   "finish_conversation",
   "react_to_message",
+  "search_company_drive",
+  "read_company_drive_file",
+  "send_company_drive_file",
 ] as const;
 export type AiToolName = (typeof AI_TOOL_NAMES)[number];
 
@@ -516,6 +519,9 @@ export const AI_TOOL_LABELS: Record<AiToolName, string> = {
   transfer_to_human: "Transferir para humano",
   finish_conversation: "Finalizar atendimento",
   react_to_message: "Reagir à mensagem do cliente",
+  search_company_drive: "Procurar na pasta do Drive da empresa",
+  read_company_drive_file: "Ler arquivo do Drive da empresa",
+  send_company_drive_file: "Enviar PDF do Drive da empresa",
 };
 
 /**
@@ -553,6 +559,9 @@ export const AI_CAPABILITY_KEYS = [
   "transfer",
   "finish",
   "react",
+  "search_drive",
+  "read_drive",
+  "send_drive_pdf",
   "send_links",
 ] as const;
 export type AiCapabilityKey = (typeof AI_CAPABILITY_KEYS)[number];
@@ -683,6 +692,36 @@ export const AI_CAPABILITIES: readonly AiCapabilityDefinition[] = [
     description:
       "Quando o cliente só agradece ou se despede, a IA reage à mensagem dele com 👍 (ou ✅, se o cliente for bem amigável) em vez de mandar mais um texto.",
     tool: "react_to_message",
+    default: false,
+  },
+  // As três do Drive (pedido do Lincoln, 20/12/2026: "lê e responde e também
+  // pode enviar arquivo no grupo se tiver em PDF, como contrato social,
+  // alterações, alvará"). Separadas de propósito: ler é uma coisa, MANDAR um
+  // arquivo do cliente no grupo é outra, e o escritório pode querer só a
+  // primeira. A pasta é sempre a da empresa vinculada à conversa, nunca uma
+  // que o modelo escolha, e a do Financeiro e a do certificado ficam de fora
+  // (quem garante é o Portal, ver a seção 15 do CLAUDE.md).
+  {
+    key: "search_drive",
+    label: "Procurar documentos na pasta do Drive da empresa",
+    description:
+      "Procura arquivos pelo nome na pasta do Drive da empresa vinculada à conversa. Nunca a pasta do Financeiro nem a do certificado digital.",
+    tool: "search_company_drive",
+    default: false,
+  },
+  {
+    key: "read_drive",
+    label: "Ler documentos do Drive da empresa",
+    description: "Lê o texto de um PDF, Word ou documento do Google da pasta da empresa para responder ao cliente.",
+    tool: "read_company_drive_file",
+    default: false,
+  },
+  {
+    key: "send_drive_pdf",
+    label: "Enviar PDF do Drive da empresa no grupo",
+    description:
+      "Manda no grupo um PDF da pasta da empresa (contrato social, alterações, alvará) quando o cliente pede o documento.",
+    tool: "send_company_drive_file",
     default: false,
   },
   {

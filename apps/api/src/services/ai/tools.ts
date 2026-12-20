@@ -146,6 +146,38 @@ export function buildToolDefinitions(config: AiAgentConfig, context: ToolContext
       ),
     );
   }
+  // As três do Drive só existem com a conversa vinculada a uma empresa: sem
+  // ela não há pasta, e oferecer a ferramenta só ensinaria o modelo a errar.
+  if (allow("search_company_drive") && context.canLookupCompany) {
+    tools.push(
+      definition(
+        "search_company_drive",
+        "Procura arquivos pelo NOME na pasta do Drive da empresa vinculada a esta conversa (contrato social, alterações, alvará, certidões, documentos de funcionários). Use palavras do nome do arquivo, como 'contrato social' ou 'alvara'. Devolve nome, id, pasta e se é PDF.",
+        { query: { type: "string", description: "Palavras do nome do arquivo, sem acento obrigatório" } },
+        ["query"],
+      ),
+    );
+  }
+  if (allow("read_company_drive_file") && context.canLookupCompany) {
+    tools.push(
+      definition(
+        "read_company_drive_file",
+        "Lê o texto de um arquivo da pasta da empresa (o id vem da busca). Use para responder com o que está no documento, sem colar o documento inteiro na conversa.",
+        { fileId: { type: "string", description: "O id do arquivo, como veio da busca" } },
+        ["fileId"],
+      ),
+    );
+  }
+  if (allow("send_company_drive_file") && context.canLookupCompany) {
+    tools.push(
+      definition(
+        "send_company_drive_file",
+        "Manda no grupo um PDF da pasta da empresa (o id vem da busca) quando o cliente pede o documento. Só PDF. Depois escreva uma frase curta apresentando o arquivo, sem colar o conteúdo.",
+        { fileId: { type: "string", description: "O id do PDF, como veio da busca" } },
+        ["fileId"],
+      ),
+    );
+  }
   if (allow("transfer_to_human")) {
     tools.push(
       definition(

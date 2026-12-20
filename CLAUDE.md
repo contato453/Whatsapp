@@ -3988,6 +3988,25 @@ tela e publicada com `message:reaction`. Reagiu, o texto que o modelo mandasse j
 descartado (`ai_reply_skipped_after_reaction`): o pedido é "em vez de responder". Coberto por
 `ai-runtime.test.ts` ("tempo de resposta, digitando e reação").
 
+**DRIVE DA EMPRESA: procurar, ler e mandar o PDF** (dezembro de 2026, pedido do Lincoln: "lê e
+responde e também pode enviar arquivo no grupo se tiver em PDF, como contrato social, alterações,
+alvará"; todas as pastas da empresa, exceto a do Financeiro). Três ferramentas, cada uma com a
+própria capacidade, todas desligadas por padrão: `search_company_drive` (`search_drive`),
+`read_company_drive_file` (`read_drive`) e `send_company_drive_file` (`send_drive_pdf`). Quem fala
+com o Google é o PORTAL (rotas `company-drive/:empresaId` da função `azvchat` do Azevedo-OS, com a
+conta de serviço dele e escopo somente leitura): nenhuma credencial do Google entra aqui. Regras:
+(1) **a empresa é sempre o `externalReference` da conversa**, nunca um argumento do modelo, e só
+existem com a conversa vinculada; (2) o isolamento de pasta é do Portal: busca só desce da pasta da
+empresa, download confere a cadeia de pais, e ficam de fora a pasta do cliente no Financeiro, pasta
+com "financeiro" no nome, a do certificado digital e arquivo `.pfx`/`.p12`; arquivo de outra
+empresa volta como `not_found`; (3) **só PDF é enviado**, e o motor manda o arquivo DEPOIS do
+texto do turno ("Segue o contrato social."), por `sendPendingFiles`, gravado como `Message`
+`document` com `metadata.origem = "ai"`; no testador nada é enviado; (4) o texto lido volta ao
+modelo com teto de 12 mil caracteres, pelo mesmo extrator da base de conhecimento, e documento do
+Google chega exportado em texto; (5) o cliente do Azevedo-OS usa 30 s de timeout nessas duas rotas,
+porque a busca desce várias pastas. Testes em `ai-actions.test.ts` ("Drive da empresa") e
+`ai-runtime.test.ts` ("PDF do Drive da empresa").
+
 **Saldo ESTIMADO do crédito** (`services/ai/balance.ts`, card no topo da aba Visão geral).
 A OpenAI não tem consulta de saldo pré-pago para chave de API (o `fetchBilling` só dá custo
 faturado, e só com Admin key), então o saldo é uma CONTA: o último "saldo informado" que o
