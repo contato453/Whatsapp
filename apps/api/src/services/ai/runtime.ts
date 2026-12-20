@@ -92,6 +92,17 @@ const SWEEP_MS = 60_000;
 /** Turno pendente há mais que isto sem trava em memória = ficou do reinício. */
 const STALE_PENDING_MS = 45_000;
 
+interface TypingKeeper {
+  started: boolean;
+  timers: Array<ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>>;
+  stop?: () => void;
+}
+
+/** O WhatsApp apaga o "digitando..." em uns 10 s; renova antes disso. */
+const TYPING_REFRESH_MS = 8_000;
+/** Teto do aviso, para um turno travado não deixar o cliente esperando. */
+const TYPING_MAX_MS = 90_000;
+
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -127,6 +138,14 @@ interface TurnUsage {
 export class AiRuntime {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly chains = new Map<string, Promise<void>>();
+  /**
+   * Quando chegou a mensagem do cliente que o turno está respondendo, por
+   * conversa. É a régua do tempo de resposta (`responseDelaySeconds` conta a
+   * partir daqui) e do "digitando...". Vive só durante o `handleInbound`.
+   */
+  private readonly pace = new Map<string, Date>();
+  /** O "digitando..." ligado agora, por conversa (no máximo um). */
+  private readonly typing = new Map<string, TypingKeeper>();
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly deps: AiRuntimeDeps) {}
@@ -185,16 +204,72 @@ export class AiRuntime {
     const conversation = await this.deps.prisma.conversation.findUnique({ where: { id: conversationId } });
     if (!conversation || conversation.archivedAt) return;
 
-    let session = await this.loadActive(conversationId);
-    if (!session) {
-      session = await this.tryStartSession(conversation);
-      if (!session) return;
+    const newest = await this.deps.prisma.message.findFirst({
+      where: { conversationId, direction: "inbound", deletedAt: null },
+      orderBy: { timestamp: "desc" },
+      select: { createdAt: true },
+    });
+    if (newest) this.pace.set(conversationId, newest.createdAt);
+    let session: SessionRow | null = null;
+    try {
+      session = await this.loadActive(conversationId);
+      if (!session) {
+        session = await this.tryStartSession(conversation);
+        if (!session) return;
+      }
+      await this.runTurn(session, conversation);
+    } finally {
+      this.pace.delete(conversationId);
+      this.stopTyping(conversation);
     }
-    await this.runTurn(session, conversation);
     // Chegou mensagem enquanto o turno rodava? O próximo turno já vê o que
     // ficou depois de `lastProcessedMessageId`.
-    const pending = await this.hasUnprocessedInbound(session);
+    const pending = session ? await this.hasUnprocessedInbound(session) : false;
     if (pending) this.enqueue(conversationId, () => this.handleInbound(organizationId, conversationId));
+  }
+
+  /**
+   * Liga o "digitando..." da conversa, se o agente pede e o número sabe.
+   * Aparece `typingAfterSeconds` depois da mensagem do cliente e é renovado
+   * a cada 8 s (o WhatsApp apaga o aviso sozinho em uns 10 s), até a
+   * resposta sair ou o turno acabar. Nunca derruba o atendimento: falha do
+   * aviso vira log e só.
+   */
+  private ensureTyping(conversation: Conversation, config: AiAgentConfig): void {
+    const provider = this.deps.provider;
+    if (!config.advanced.typingIndicator || !provider.sendTyping) return;
+    if (this.typing.has(conversation.id)) return;
+    const since = this.pace.get(conversation.id);
+    if (!since) return;
+    const send = (on: boolean) => {
+      provider.sendTyping?.(conversation.whatsappInstanceId, conversation.externalChatId, on).catch((err: unknown) => {
+        this.deps.logger.debug({ event: "ai_typing_failed", conversationId: conversation.id, err: String(err) });
+      });
+    };
+    const keeper: TypingKeeper = { started: false, timers: [] };
+    const startIn = Math.max(0, since.getTime() + config.advanced.typingAfterSeconds * 1000 - Date.now());
+    keeper.timers.push(
+      setTimeout(() => {
+        keeper.started = true;
+        send(true);
+        const refresh = setInterval(() => send(true), TYPING_REFRESH_MS);
+        keeper.timers.push(refresh);
+        // Teto: turno travado não deixa o cliente vendo "digitando..." para sempre.
+        keeper.timers.push(setTimeout(() => this.stopTyping(conversation), TYPING_MAX_MS));
+      }, startIn),
+    );
+    keeper.stop = () => {
+      for (const timer of keeper.timers) clearTimeout(timer as ReturnType<typeof setTimeout>);
+      if (keeper.started) send(false);
+    };
+    this.typing.set(conversation.id, keeper);
+  }
+
+  private stopTyping(conversation: Pick<Conversation, "id">): void {
+    const keeper = this.typing.get(conversation.id);
+    if (!keeper) return;
+    this.typing.delete(conversation.id);
+    keeper.stop?.();
   }
 
   private loadActive(conversationId: string): Promise<SessionRow | null> {
@@ -657,6 +732,9 @@ export class AiRuntime {
     const { prisma, logger } = this.deps;
     const organizationId = conversation.organizationId;
     const config = parseStoredAgentConfig(session.agentVersion?.config ?? session.agent.config);
+    // O "digitando..." começa já: ler o anexo e o modelo pensar também são
+    // tempo em que o cliente está esperando a resposta.
+    this.ensureTyping(conversation, config);
 
     // Agente desligado no meio do atendimento: encerra com aviso, sem deixar
     // o cliente falando com ninguém.
@@ -726,6 +804,7 @@ export class AiRuntime {
         metadata: true,
         senderExternalId: true,
         senderName: true,
+        externalMessageId: true,
       },
     });
     if (newInbound.length === 0) return;
@@ -766,6 +845,16 @@ export class AiRuntime {
     const queryText = heardInbound.map((message) => messageText(message)).join("\n");
 
     const env = await this.buildEnvironment(session, conversation, config, settings);
+    if (newestInbound.externalMessageId) {
+      env.reactTarget = {
+        messageId: newestInbound.id,
+        externalMessageId: newestInbound.externalMessageId,
+        senderExternalId: newestInbound.senderExternalId,
+        whatsappInstanceId: conversation.whatsappInstanceId,
+        externalChatId: conversation.externalChatId,
+        assignedUserId: conversation.assignedUserId,
+      };
+    }
     // Histórico recente SEM as mensagens novas, que entram por último: o
     // modelo precisa terminar lendo o que o cliente acabou de dizer — a
     // apresentação enviada entre a mensagem e o turno não pode ficar como
@@ -814,6 +903,7 @@ export class AiRuntime {
       canLookupCompany,
       tagNames: env.tags.map((tag) => tag.name),
       collectFieldKeys: config.dataCollection.fields.map((field) => field.key),
+      canReact: !!env.reactTarget,
     });
     const messages: AiChatMessage[] = [{ role: "system", content: system }, ...history, ...newTurns];
 
@@ -915,6 +1005,13 @@ export class AiRuntime {
         lastActivityAt: new Date(),
       },
     });
+
+    // Reagiu (👍/✅) no lugar de responder: o texto que viesse junto é o que
+    // o cliente não deve receber. Transferência ainda manda o aviso dela.
+    if (env.reacted && reply?.trim()) {
+      logger.info({ event: "ai_reply_skipped_after_reaction", sessionId: session.id });
+      reply = null;
+    }
 
     if (terminal?.kind === "transfer") {
       const message = reply?.trim() || config.handoff.transferMessage.trim();
@@ -1223,8 +1320,19 @@ export class AiRuntime {
     model?: string,
   ): Promise<void> {
     const { prisma, provider, io } = this.deps;
-    if (config.advanced.responseDelaySeconds > 0) {
-      await delay(config.advanced.responseDelaySeconds * 1000);
+    const counted = await prisma.aiSession.findUnique({ where: { id: session.id }, select: { aiMessageCount: true } });
+    const seconds =
+      (counted?.aiMessageCount ?? session.aiMessageCount) === 0
+        ? (config.advanced.firstResponseDelaySeconds ?? config.advanced.responseDelaySeconds)
+        : config.advanced.responseDelaySeconds;
+    // Com a mensagem do cliente à mão, o tempo conta a partir da CHEGADA
+    // dela: o que o modelo já demorou sai do total, e "10 s" é 10 s para o
+    // cliente. Sem ela (aviso pela varredura), é espera antes de enviar.
+    const since = this.pace.get(conversation.id);
+    const waitMs = since ? Math.max(0, since.getTime() + seconds * 1000 - Date.now()) : seconds * 1000;
+    if (waitMs > 1000) this.ensureTyping(conversation, config);
+    if (waitMs > 0) {
+      await delay(waitMs);
       // Humano pode ter assumido enquanto a IA "esperava para digitar" —
       // mesma trava do fim do turno (`ai_turn_discarded`), agora depois da
       // espera também: gerar a mensagem não é o único jeito de chegar tarde
@@ -1235,6 +1343,9 @@ export class AiRuntime {
         return;
       }
     }
+    // A mensagem sai e o WhatsApp apaga o "digitando..." sozinho; desligar o
+    // renovador antes impede que ele religue o aviso depois do envio.
+    this.stopTyping(conversation);
     const result = await provider.sendText(conversation.whatsappInstanceId, conversation.externalChatId, text);
     const metadata: AiMessageOriginMetadata = {
       origem: AI_MESSAGE_ORIGIN,

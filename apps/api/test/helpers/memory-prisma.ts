@@ -99,7 +99,7 @@ export class MemoryPrisma {
     for (const name of [
       "organization", "user", "department", "whatsAppInstance", "conversation", "message", "contact", "tag", "tagDepartment",
       "conversationTag", "internalNote", "scheduledMessage", "conversationAssignmentHistory", "personProfile",
-      "whatsAppGroup", "groupParticipant",
+      "whatsAppGroup", "groupParticipant", "messageReaction",
       "attendanceSettings", "attendanceBusinessHours", "attendanceLoginHours", "quickReply", "rolePermission",
       "userWhatsAppInstance", "userDepartment", "auditLog",
       "aiProviderConfig", "aiSettings", "aiAgent", "aiAgentDepartment", "aiAgentVersion", "aiKnowledgeSource",

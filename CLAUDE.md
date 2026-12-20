@@ -3968,6 +3968,26 @@ ele fica só no servidor, porque `serializeAzevedoOsCompany` monta o card campo 
 financeiro (honorário, faturamento, inadimplência) não tem leitor no contrato, de propósito, e há
 teste que fica vermelho se um deles chegar ao prompt.
 
+**TEMPO DE RESPOSTA, "DIGITANDO..." E REAÇÃO** (dezembro de 2026, pedido do Lincoln no
+teste do agente da CS: 15 s na primeira resposta, 10 s nas seguintes, "digitando..." 5 s depois
+da mensagem do cliente, e um 👍 em vez de texto quando o cliente só agradece). Decisões: (1)
+`responseDelaySeconds` passou a contar da CHEGADA da mensagem do cliente (`Message.createdAt`,
+relógio nosso), e não mais por cima do que o modelo demorou: "10 s" é o que o cliente espera.
+A régua vive no mapa `pace` do runtime, só durante o `handleInbound`; sem ela (aviso de
+encerramento pela varredura) o número volta a ser espera antes de enviar.
+`firstResponseDelaySeconds` (nulo = o mesmo) vale para a primeira mensagem da IA no
+atendimento, contada pelo `aiMessageCount` relido do banco. (2) O "digitando..." é o método
+OPCIONAL `sendTyping` do provider (AstraCalls `POST /messages/typing`, Baileys
+`sendPresenceUpdate`), ligado por `typingIndicator` e `typingAfterSeconds`, renovado a cada 8 s
+(o WhatsApp apaga em uns 10), com teto de 90 s, desligado antes do `sendText` (senão o
+renovador religaria o aviso depois da mensagem) e no fim do turno. Falha do aviso nunca derruba
+o turno. (3) A reação é a ferramenta `react_to_message` (capacidade `react`, padrão
+desligada), com lista FECHADA de emojis (`AI_REACTION_EMOJIS`: 👍 e ✅), só sobre a mensagem
+mais recente do turno, gravada na mesma `MessageReaction` (`me:<org>`) da reação feita pela
+tela e publicada com `message:reaction`. Reagiu, o texto que o modelo mandasse junto é
+descartado (`ai_reply_skipped_after_reaction`): o pedido é "em vez de responder". Coberto por
+`ai-runtime.test.ts` ("tempo de resposta, digitando e reação").
+
 **Saldo ESTIMADO do crédito** (`services/ai/balance.ts`, card no topo da aba Visão geral).
 A OpenAI não tem consulta de saldo pré-pago para chave de API (o `fetchBilling` só dá custo
 faturado, e só com Admin key), então o saldo é uma CONTA: o último "saldo informado" que o

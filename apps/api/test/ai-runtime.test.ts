@@ -97,6 +97,8 @@ function scenario(
     budgetCents?: number;
     spentMicros?: number;
     azevedoOs?: AzevedoOsClient;
+    /** Métodos a mais no WhatsApp simulado (digitando, reação). */
+    providerExtras?: Record<string, unknown>;
   } = {},
 ): Scenario {
   const db = new MemoryPrisma();
@@ -185,6 +187,7 @@ function scenario(
       sent.push({ chatId, text });
       return { externalMessageId: `wamid-${sent.length}`, timestamp: new Date() };
     },
+    ...options.providerExtras,
   } as unknown as WhatsAppProvider;
   const io = {
     to: (room: string[]) => ({ emit: (event: string, payload: unknown) => emitted.push({ room, event, payload }) }),
@@ -1211,5 +1214,136 @@ describe("AiRuntime — grupo do cliente: quem escreveu, a hora e a empresa vinc
     const message = groupInbound(s, "Oi", "5521976463249@s.whatsapp.net", null);
     await settle(s.runtime, s, message.id as string);
     expect(s.sent.map((entry) => entry.text)).toContain("Vou verificar com a equipe.");
+  });
+});
+
+describe("AiRuntime — tempo de resposta, digitando e reação", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("a primeira resposta sai no tempo da primeira, as seguintes no tempo normal, contados da chegada da mensagem", async () => {
+    const s = scenario({
+      config: (config) => {
+        config.identity.sendGreeting = false;
+        config.advanced.firstResponseDelaySeconds = 15;
+        config.advanced.responseDelaySeconds = 10;
+      },
+    });
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Primeira."), () => openAiResponse("Segunda.")], []));
+
+    const first = inbound(s.db, s.conversationId, "Oi");
+    s.runtime.onInboundMessage({ organizationId: ORG, conversationId: s.conversationId, messageId: first.id as string });
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(s.sent).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(s.sent.map((m) => m.text)).toEqual(["Primeira."]);
+
+    const second = inbound(s.db, s.conversationId, "Quero saber da guia", new Date(Date.now() + 1));
+    s.runtime.onInboundMessage({ organizationId: ORG, conversationId: s.conversationId, messageId: second.id as string });
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(s.sent).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(s.sent.map((m) => m.text)).toEqual(["Primeira.", "Segunda."]);
+  });
+
+  it("mostra 'digitando...' alguns segundos depois da mensagem e desliga quando a resposta sai", async () => {
+    const typing: Array<{ chatId: string; on: boolean; at: number }> = [];
+    const start = Date.now();
+    const s = scenario({
+      config: (config) => {
+        config.identity.sendGreeting = false;
+        config.advanced.responseDelaySeconds = 12;
+        config.advanced.typingIndicator = true;
+        config.advanced.typingAfterSeconds = 5;
+      },
+      providerExtras: {
+        sendTyping: async (_instance: string, chatId: string, on: boolean) => {
+          typing.push({ chatId, on, at: Date.now() - start });
+        },
+      },
+    });
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Já vejo isso.")], []));
+
+    const message = inbound(s.db, s.conversationId, "Oi");
+    s.runtime.onInboundMessage({ organizationId: ORG, conversationId: s.conversationId, messageId: message.id as string });
+    await vi.advanceTimersByTimeAsync(4_500);
+    expect(typing).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(typing[0]?.on).toBe(true);
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(s.sent).toHaveLength(1);
+    expect(typing.filter((t) => t.on).length).toBeGreaterThanOrEqual(1);
+    expect(typing[typing.length - 1]?.on).toBe(false);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(typing.filter((t) => t.on && t.at > 14_000)).toHaveLength(0);
+  });
+
+  it("sem a opção ligada, não manda 'digitando...'", async () => {
+    const typing: boolean[] = [];
+    const s = scenario({
+      config: (config) => {
+        config.identity.sendGreeting = false;
+        config.advanced.responseDelaySeconds = 8;
+      },
+      providerExtras: { sendTyping: async (_i: string, _c: string, on: boolean) => void typing.push(on) },
+    });
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Ok.")], []));
+    const message = inbound(s.db, s.conversationId, "Oi");
+    await settle(s.runtime, s, message.id as string);
+    expect(s.sent).toHaveLength(1);
+    expect(typing).toHaveLength(0);
+  });
+
+  it("cliente só agradece: a IA reage com 👍 e não manda texto", async () => {
+    const reactions: Array<{ chatId: string; target: string; emoji: string }> = [];
+    const s = scenario({
+      config: (config) => {
+        config.identity.sendGreeting = false;
+        config.canDo.capabilities.react = true;
+      },
+      providerExtras: {
+        sendReaction: async (_i: string, chatId: string, target: { externalMessageId: string }, emoji: string) => {
+          reactions.push({ chatId, target: target.externalMessageId, emoji });
+        },
+      },
+    });
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      "fetch",
+      mockFetch(
+        [
+          () => openAiResponse(null, [{ name: "react_to_message", arguments: { emoji: "👍" } }]),
+          () => openAiResponse("Por nada! Qualquer coisa estou por aqui."),
+        ],
+        calls,
+      ),
+    );
+    const message = inbound(s.db, s.conversationId, "Obrigado!");
+    await settle(s.runtime, s, message.id as string);
+
+    expect(reactions).toEqual([{ chatId: "5511999998888@s.whatsapp.net", target: message.externalMessageId as string, emoji: "👍" }]);
+    expect(s.sent).toHaveLength(0);
+    const reaction = s.db.rows("messageReaction")[0];
+    expect(reaction?.emoji).toBe("👍");
+    expect(reaction?.fromMe).toBe(true);
+    expect(s.emitted.some((e) => e.event === RealtimeEvents.MessageReaction)).toBe(true);
+    const tools = (calls[0]?.body.tools as Array<{ function: { name: string } }>).map((t) => t.function.name);
+    expect(tools).toContain("react_to_message");
+  });
+
+  it("com a capacidade desligada, a ferramenta de reação nem é oferecida", async () => {
+    const s = scenario({ config: (config) => { config.identity.sendGreeting = false; } });
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Por nada!")], calls));
+    const message = inbound(s.db, s.conversationId, "Obrigado!");
+    await settle(s.runtime, s, message.id as string);
+    const tools = ((calls[0]?.body.tools as Array<{ function: { name: string } }> | undefined) ?? []).map((t) => t.function.name);
+    expect(tools).not.toContain("react_to_message");
+    expect(s.sent.map((m) => m.text)).toEqual(["Por nada!"]);
   });
 });

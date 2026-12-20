@@ -223,6 +223,15 @@ export interface WhatsAppProvider {
   ): Promise<void>;
 
   /**
+   * Liga ou desliga o "digitando..." do número na conversa. Opcional: o
+   * provider que não sabe fazer simplesmente não oferece, e quem chama trata
+   * a ausência como "sem aviso", nunca como erro. O WhatsApp apaga o aviso
+   * sozinho quando a mensagem sai ou depois de alguns segundos, então quem
+   * liga precisa renovar enquanto espera.
+   */
+  sendTyping?(instanceId: string, chatId: string, typing: boolean): Promise<void>;
+
+  /**
    * Envia uma enquete. `selectableCount` = quantas opções cada pessoa
    * pode escolher (1 = resposta única).
    */

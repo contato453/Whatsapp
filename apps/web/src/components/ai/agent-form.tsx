@@ -515,7 +515,7 @@ function AdvancedSection({
             <Field label={`Mensagens recentes no contexto (${AI_CONFIG_LIMITS.contextMessageLimit.min}–${AI_CONFIG_LIMITS.contextMessageLimit.max})`}>
               <Input type="number" min={AI_CONFIG_LIMITS.contextMessageLimit.min} max={AI_CONFIG_LIMITS.contextMessageLimit.max} value={config.advanced.contextMessageLimit} onChange={(event) => onPatch({ contextMessageLimit: Number(event.target.value) || AI_CONFIG_LIMITS.contextMessageLimit.default })} />
             </Field>
-            <Field label={`Espera antes de responder, em segundos (${AI_CONFIG_LIMITS.responseDelaySeconds.min}–${AI_CONFIG_LIMITS.responseDelaySeconds.max}; 0 = imediato)`}>
+            <Field label={`Tempo de resposta, em segundos (${AI_CONFIG_LIMITS.responseDelaySeconds.min}–${AI_CONFIG_LIMITS.responseDelaySeconds.max}; 0 = imediato)`}>
               <Input
                 type="number"
                 min={AI_CONFIG_LIMITS.responseDelaySeconds.min}
@@ -526,10 +526,44 @@ function AdvancedSection({
                 }
               />
             </Field>
+            <Field label="Tempo da primeira resposta, em segundos (vazio = o mesmo)">
+              <Input
+                type="number"
+                min={AI_CONFIG_LIMITS.responseDelaySeconds.min}
+                max={AI_CONFIG_LIMITS.responseDelaySeconds.max}
+                value={config.advanced.firstResponseDelaySeconds ?? ""}
+                onChange={(event) =>
+                  onPatch({ firstResponseDelaySeconds: event.target.value === "" ? null : Number(event.target.value) })
+                }
+              />
+            </Field>
+            <Field label={`Mostrar "digitando..." depois de quantos segundos (${AI_CONFIG_LIMITS.typingAfterSeconds.min}–${AI_CONFIG_LIMITS.typingAfterSeconds.max})`}>
+              <Input
+                type="number"
+                min={AI_CONFIG_LIMITS.typingAfterSeconds.min}
+                max={AI_CONFIG_LIMITS.typingAfterSeconds.max}
+                disabled={!config.advanced.typingIndicator}
+                value={config.advanced.typingAfterSeconds}
+                onChange={(event) =>
+                  onPatch({ typingAfterSeconds: event.target.value === "" ? AI_CONFIG_LIMITS.typingAfterSeconds.default : Number(event.target.value) })
+                }
+              />
+            </Field>
           </div>
+          <label className="flex items-center gap-2 text-sm text-slate-700">
+            <input
+              type="checkbox"
+              className="h-4 w-4 rounded border-slate-300 text-brand-600"
+              checked={config.advanced.typingIndicator}
+              onChange={(event) => onPatch({ typingIndicator: event.target.checked })}
+            />
+            Mostrar &quot;digitando...&quot; no WhatsApp enquanto a resposta não sai
+          </label>
           <p className="text-xs text-slate-400">
-            A espera vale para TODA mensagem que a IA manda (apresentação, resposta, transferência e aviso de
-            encerramento) — simula o tempo de digitação de uma pessoa, para o atendimento não parecer instantâneo.
+            O tempo conta a partir da chegada da mensagem do cliente, então o que a IA leva para pensar já está dentro
+            dele: 10 segundos é a resposta saindo uns 10 segundos depois que o cliente escreveu. A primeira mensagem do
+            atendimento pode ter um tempo próprio. Sem mensagem do cliente para medir (aviso de encerramento), vale como
+            espera antes de enviar.
           </p>
           <Field label="Quando este agente pode iniciar atendimento">
             <Select
