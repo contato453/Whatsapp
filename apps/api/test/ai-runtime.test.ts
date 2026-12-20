@@ -6,11 +6,12 @@ import {
   defaultAiAgentConfig,
   readAiAttachmentInsight,
   RealtimeEvents,
+  type AzevedoOsCompany,
 } from "@azvchat/shared";
 import { createSecretCipher } from "../src/lib/ai-secrets.js";
 import { AiRuntime } from "../src/services/ai/runtime.js";
 import { interruptAiSessionForHuman } from "../src/services/ai/session.js";
-import type { AzevedoOsClient } from "../src/services/azevedo-os-client.js";
+import { normalizeCompany, type AzevedoOsClient } from "../src/services/azevedo-os-client.js";
 import type { AuditService } from "../src/modules/audit/service.js";
 import { MemoryPrisma } from "./helpers/memory-prisma.js";
 
@@ -90,7 +91,16 @@ function mockFetch(queue: Array<() => unknown>, calls: Array<{ url: string; body
   });
 }
 
-function scenario(options: { config?: (config: ReturnType<typeof defaultAiAgentConfig>) => void; budgetCents?: number; spentMicros?: number } = {}): Scenario {
+function scenario(
+  options: {
+    config?: (config: ReturnType<typeof defaultAiAgentConfig>) => void;
+    budgetCents?: number;
+    spentMicros?: number;
+    azevedoOs?: AzevedoOsClient;
+    /** Métodos a mais no WhatsApp simulado (digitando, reação). */
+    providerExtras?: Record<string, unknown>;
+  } = {},
+): Scenario {
   const db = new MemoryPrisma();
   db.seed("organization", { id: ORG, name: "Azevedo" });
   db.seed("user", { id: "user-1", organizationId: ORG, name: "Ana", role: "agent", status: "active" });
@@ -177,6 +187,7 @@ function scenario(options: { config?: (config: ReturnType<typeof defaultAiAgentC
       sent.push({ chatId, text });
       return { externalMessageId: `wamid-${sent.length}`, timestamp: new Date() };
     },
+    ...options.providerExtras,
   } as unknown as WhatsAppProvider;
   const io = {
     to: (room: string[]) => ({ emit: (event: string, payload: unknown) => emitted.push({ room, event, payload }) }),
@@ -198,7 +209,7 @@ function scenario(options: { config?: (config: ReturnType<typeof defaultAiAgentC
     logger: pino({ level: "silent" }),
     provider,
     audit,
-    azevedoOs: { enabled: false } as AzevedoOsClient,
+    azevedoOs: options.azevedoOs ?? ({ enabled: false } as AzevedoOsClient),
     cipher: CIPHER,
     media,
   });
@@ -1085,5 +1096,254 @@ describe("AiRuntime — o agente só atende os departamentos marcados nele", () 
     const stopped = await s.runtime.stopSessionsOutsideDepartments({ organizationId: ORG, agentId: s.agentId });
     expect(stopped).toBe(0);
     expect(s.db.rows("aiSession")[0]?.status).toBe("active");
+  });
+});
+
+describe("AiRuntime — grupo do cliente: quem escreveu, a hora e a empresa vinculada", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const COMPANY_ID = "9b2c6d1e-1111-4111-8111-111111111111";
+
+  function groupScenario(getCompany: (id: string) => Promise<AzevedoOsCompany>) {
+    const s = scenario({
+      azevedoOs: { enabled: true, getCompany } as unknown as AzevedoOsClient,
+      config: (config) => {
+        config.canDo.capabilities.lookup_company = true;
+      },
+    });
+    const conversation = s.db.rows("conversation")[0] as Record<string, unknown>;
+    Object.assign(conversation, {
+      type: "group",
+      externalChatId: "120363@g.us",
+      title: "Grupo teste de Lincoln",
+      externalSource: "azevedo-os",
+      externalReference: COMPANY_ID,
+    });
+    const group = s.db.seed("whatsAppGroup", {
+      organizationId: ORG,
+      whatsappInstanceId: INSTANCE,
+      externalId: "120363@g.us",
+      name: "Grupo teste de Lincoln",
+      conversationId: s.conversationId,
+    });
+    s.db.seed("groupParticipant", {
+      groupId: group.id,
+      externalContactId: "5521976463249@s.whatsapp.net",
+      phoneNumber: "5521976463249",
+      name: "Lincoln Azevedo",
+      customName: null,
+    });
+    return s;
+  }
+
+  function groupInbound(s: Scenario, content: string, senderExternalId: string, senderName: string | null) {
+    const message = inbound(s.db, s.conversationId, content) as Record<string, unknown>;
+    Object.assign(message, { senderExternalId, senderName });
+    return message;
+  }
+
+  it("marca cada fala com o nome de quem escreveu e nunca usa o nome do grupo como cliente", async () => {
+    const s = groupScenario(async () => {
+      throw new Error("sem empresa neste teste");
+    });
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Olá, Lincoln!")], calls));
+
+    const message = groupInbound(s, "Qual o CNPJ da minha empresa?", "5521976463249@s.whatsapp.net", "Lincoln");
+    await settle(s.runtime, s, message.id as string);
+
+    const chat = calls.find((call) => call.url.endsWith("/chat/completions"));
+    const messages = (chat?.body.messages ?? []) as Array<{ role: string; content: string }>;
+    const system = messages[0]?.content ?? "";
+    expect(messages.at(-1)?.content).toBe("[Lincoln Azevedo] Qual o CNPJ da minha empresa?");
+    expect(system).toContain("Quem escreveu por último no grupo: Lincoln Azevedo");
+    expect(system).not.toContain("Nome do cliente (cadastro): Grupo teste de Lincoln");
+    expect(system).not.toMatch(/primeiro nome \(Grupo\)/);
+    // A hora vai junto da data, no fuso do escritório.
+    expect(system).toMatch(/Agora é .+\d{2}:\d{2}/);
+    expect(system).toContain("fuso America/Sao_Paulo");
+  });
+
+  it("põe no prompt o cadastro da empresa vinculada, e só dela, sem nada financeiro", async () => {
+    const asked: string[] = [];
+    const s = groupScenario(async (id) => {
+      asked.push(id);
+      return normalizeCompany({
+        id,
+        legalName: "EMPRESARIO DE PROPOSITO CONSULTORIA LTDA",
+        cnpj: "37.498.865/0001-30",
+        taxRegime: "Simples",
+        contacts: [{ name: "Lincoln", type: "Sócio", phone: "21976463249" }],
+        details: {
+          address: "Rua Ator Paulo Gustavo, 26",
+          partners: [{ name: "Lincoln Azevedo", cargo: "Sócio administrador", percentual: 100 }],
+          // Campos que o contrato não lê de propósito: nunca chegam à IA.
+          honorario: 990,
+          faturamento: 500000,
+          inadimplencia: true,
+        },
+      });
+    });
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("O CNPJ é 37.498.865/0001-30.")], calls));
+
+    const message = groupInbound(s, "Qual o CNPJ?", "5521976463249@s.whatsapp.net", "Lincoln");
+    await settle(s.runtime, s, message.id as string);
+
+    expect(asked).toEqual([COMPANY_ID]);
+    const chat = calls.find((call) => call.url.endsWith("/chat/completions"));
+    const system = ((chat?.body.messages ?? []) as Array<{ content: string }>)[0]?.content ?? "";
+    expect(system).toContain("CNPJ: 37.498.865/0001-30");
+    expect(system).toContain("Endereço: Rua Ator Paulo Gustavo, 26");
+    expect(system).toContain("Sócio: Lincoln Azevedo (Sócio administrador, participação 100%)");
+    expect(system).not.toMatch(/990|500000|honor|faturamento|inadimpl/i);
+  });
+
+  it("Azevedo-OS fora do ar não derruba o turno", async () => {
+    const s = groupScenario(async () => {
+      throw new Error("timeout");
+    });
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Vou verificar com a equipe.")], calls));
+    const message = groupInbound(s, "Oi", "5521976463249@s.whatsapp.net", null);
+    await settle(s.runtime, s, message.id as string);
+    expect(s.sent.map((entry) => entry.text)).toContain("Vou verificar com a equipe.");
+  });
+});
+
+describe("AiRuntime — tempo de resposta, digitando e reação", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("a primeira resposta sai no tempo da primeira, as seguintes no tempo normal, contados da chegada da mensagem", async () => {
+    const s = scenario({
+      config: (config) => {
+        config.identity.sendGreeting = false;
+        config.advanced.firstResponseDelaySeconds = 15;
+        config.advanced.responseDelaySeconds = 10;
+      },
+    });
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Primeira."), () => openAiResponse("Segunda.")], []));
+
+    const first = inbound(s.db, s.conversationId, "Oi");
+    s.runtime.onInboundMessage({ organizationId: ORG, conversationId: s.conversationId, messageId: first.id as string });
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(s.sent).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(s.sent.map((m) => m.text)).toEqual(["Primeira."]);
+
+    const second = inbound(s.db, s.conversationId, "Quero saber da guia", new Date(Date.now() + 1));
+    s.runtime.onInboundMessage({ organizationId: ORG, conversationId: s.conversationId, messageId: second.id as string });
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(s.sent).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(s.sent.map((m) => m.text)).toEqual(["Primeira.", "Segunda."]);
+  });
+
+  it("mostra 'digitando...' alguns segundos depois da mensagem e desliga quando a resposta sai", async () => {
+    const typing: Array<{ chatId: string; on: boolean; at: number }> = [];
+    const start = Date.now();
+    const s = scenario({
+      config: (config) => {
+        config.identity.sendGreeting = false;
+        config.advanced.responseDelaySeconds = 12;
+        config.advanced.typingIndicator = true;
+        config.advanced.typingAfterSeconds = 5;
+      },
+      providerExtras: {
+        sendTyping: async (_instance: string, chatId: string, on: boolean) => {
+          typing.push({ chatId, on, at: Date.now() - start });
+        },
+      },
+    });
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Já vejo isso.")], []));
+
+    const message = inbound(s.db, s.conversationId, "Oi");
+    s.runtime.onInboundMessage({ organizationId: ORG, conversationId: s.conversationId, messageId: message.id as string });
+    await vi.advanceTimersByTimeAsync(4_500);
+    expect(typing).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(typing[0]?.on).toBe(true);
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(s.sent).toHaveLength(1);
+    expect(typing.filter((t) => t.on).length).toBeGreaterThanOrEqual(1);
+    expect(typing[typing.length - 1]?.on).toBe(false);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(typing.filter((t) => t.on && t.at > 14_000)).toHaveLength(0);
+  });
+
+  it("sem a opção ligada, não manda 'digitando...'", async () => {
+    const typing: boolean[] = [];
+    const s = scenario({
+      config: (config) => {
+        config.identity.sendGreeting = false;
+        config.advanced.responseDelaySeconds = 8;
+      },
+      providerExtras: { sendTyping: async (_i: string, _c: string, on: boolean) => void typing.push(on) },
+    });
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Ok.")], []));
+    const message = inbound(s.db, s.conversationId, "Oi");
+    await settle(s.runtime, s, message.id as string);
+    expect(s.sent).toHaveLength(1);
+    expect(typing).toHaveLength(0);
+  });
+
+  it("cliente só agradece: a IA reage com 👍 e não manda texto", async () => {
+    const reactions: Array<{ chatId: string; target: string; emoji: string }> = [];
+    const s = scenario({
+      config: (config) => {
+        config.identity.sendGreeting = false;
+        config.canDo.capabilities.react = true;
+      },
+      providerExtras: {
+        sendReaction: async (_i: string, chatId: string, target: { externalMessageId: string }, emoji: string) => {
+          reactions.push({ chatId, target: target.externalMessageId, emoji });
+        },
+      },
+    });
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      "fetch",
+      mockFetch(
+        [
+          () => openAiResponse(null, [{ name: "react_to_message", arguments: { emoji: "👍" } }]),
+          () => openAiResponse("Por nada! Qualquer coisa estou por aqui."),
+        ],
+        calls,
+      ),
+    );
+    const message = inbound(s.db, s.conversationId, "Obrigado!");
+    await settle(s.runtime, s, message.id as string);
+
+    expect(reactions).toEqual([{ chatId: "5511999998888@s.whatsapp.net", target: message.externalMessageId as string, emoji: "👍" }]);
+    expect(s.sent).toHaveLength(0);
+    const reaction = s.db.rows("messageReaction")[0];
+    expect(reaction?.emoji).toBe("👍");
+    expect(reaction?.fromMe).toBe(true);
+    expect(s.emitted.some((e) => e.event === RealtimeEvents.MessageReaction)).toBe(true);
+    const tools = (calls[0]?.body.tools as Array<{ function: { name: string } }>).map((t) => t.function.name);
+    expect(tools).toContain("react_to_message");
+  });
+
+  it("com a capacidade desligada, a ferramenta de reação nem é oferecida", async () => {
+    const s = scenario({ config: (config) => { config.identity.sendGreeting = false; } });
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Por nada!")], calls));
+    const message = inbound(s.db, s.conversationId, "Obrigado!");
+    await settle(s.runtime, s, message.id as string);
+    const tools = ((calls[0]?.body.tools as Array<{ function: { name: string } }> | undefined) ?? []).map((t) => t.function.name);
+    expect(tools).not.toContain("react_to_message");
+    expect(s.sent.map((m) => m.text)).toEqual(["Por nada!"]);
   });
 });

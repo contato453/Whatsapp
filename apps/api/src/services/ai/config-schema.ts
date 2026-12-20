@@ -124,6 +124,18 @@ export const aiAgentConfigSchema: z.ZodType<AiAgentConfig> = z.object({
       .int()
       .min(AI_CONFIG_LIMITS.responseDelaySeconds.min)
       .max(AI_CONFIG_LIMITS.responseDelaySeconds.max),
+    firstResponseDelaySeconds: z
+      .number()
+      .int()
+      .min(AI_CONFIG_LIMITS.responseDelaySeconds.min)
+      .max(AI_CONFIG_LIMITS.responseDelaySeconds.max)
+      .nullable(),
+    typingIndicator: z.boolean(),
+    typingAfterSeconds: z
+      .number()
+      .int()
+      .min(AI_CONFIG_LIMITS.typingAfterSeconds.min)
+      .max(AI_CONFIG_LIMITS.typingAfterSeconds.max),
     scheduleMode: z.enum(SCHEDULE_MODES),
     conversationType: z.enum(AI_AGENT_CONVERSATION_TYPES),
   }),

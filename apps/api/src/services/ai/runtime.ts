@@ -5,6 +5,8 @@ import {
   AI_MESSAGE_ORIGIN,
   RealtimeEvents,
   agentAcceptsConversationType,
+  agentAllowsTool,
+  formatPhone,
   agentServesDepartment,
   estimateCostMicros,
   type AiAgentConfig,
@@ -27,7 +29,7 @@ import { isWithinBusinessHours } from "../../lib/automation/business-hours.js";
 import { assignToUserData } from "../../lib/conversation-assignment.js";
 import { conversationInclude } from "../../lib/conversation-events.js";
 import { eligibleAssigneeWhere } from "../../lib/default-assignee.js";
-import { resolveConversationPersonName } from "../../lib/person-profile.js";
+import { resolveConversationPersonName, resolvePersonProfiles } from "../../lib/person-profile.js";
 import { handleOutboundMessage, reconcileConversation } from "../../lib/follow-up-engine.js";
 import { serializeConversation, serializeMessage } from "../../lib/serialize.js";
 import { conversationAudience } from "../../realtime/socket.js";
@@ -54,6 +56,7 @@ import {
   type AiSessionState,
 } from "./session.js";
 import { buildToolDefinitions } from "./tools.js";
+import { companyFactLines } from "./company-facts.js";
 import { ensureAttachmentInsights, resolveTranscriptionModel } from "./attachments.js";
 
 /**
@@ -88,6 +91,17 @@ const MAX_OUTPUT_TOKENS = 700;
 const SWEEP_MS = 60_000;
 /** Turno pendente há mais que isto sem trava em memória = ficou do reinício. */
 const STALE_PENDING_MS = 45_000;
+
+interface TypingKeeper {
+  started: boolean;
+  timers: Array<ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>>;
+  stop?: () => void;
+}
+
+/** O WhatsApp apaga o "digitando..." em uns 10 s; renova antes disso. */
+const TYPING_REFRESH_MS = 8_000;
+/** Teto do aviso, para um turno travado não deixar o cliente esperando. */
+const TYPING_MAX_MS = 90_000;
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -124,6 +138,14 @@ interface TurnUsage {
 export class AiRuntime {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly chains = new Map<string, Promise<void>>();
+  /**
+   * Quando chegou a mensagem do cliente que o turno está respondendo, por
+   * conversa. É a régua do tempo de resposta (`responseDelaySeconds` conta a
+   * partir daqui) e do "digitando...". Vive só durante o `handleInbound`.
+   */
+  private readonly pace = new Map<string, Date>();
+  /** O "digitando..." ligado agora, por conversa (no máximo um). */
+  private readonly typing = new Map<string, TypingKeeper>();
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly deps: AiRuntimeDeps) {}
@@ -182,16 +204,72 @@ export class AiRuntime {
     const conversation = await this.deps.prisma.conversation.findUnique({ where: { id: conversationId } });
     if (!conversation || conversation.archivedAt) return;
 
-    let session = await this.loadActive(conversationId);
-    if (!session) {
-      session = await this.tryStartSession(conversation);
-      if (!session) return;
+    const newest = await this.deps.prisma.message.findFirst({
+      where: { conversationId, direction: "inbound", deletedAt: null },
+      orderBy: { timestamp: "desc" },
+      select: { createdAt: true },
+    });
+    if (newest) this.pace.set(conversationId, newest.createdAt);
+    let session: SessionRow | null = null;
+    try {
+      session = await this.loadActive(conversationId);
+      if (!session) {
+        session = await this.tryStartSession(conversation);
+        if (!session) return;
+      }
+      await this.runTurn(session, conversation);
+    } finally {
+      this.pace.delete(conversationId);
+      this.stopTyping(conversation);
     }
-    await this.runTurn(session, conversation);
     // Chegou mensagem enquanto o turno rodava? O próximo turno já vê o que
     // ficou depois de `lastProcessedMessageId`.
-    const pending = await this.hasUnprocessedInbound(session);
+    const pending = session ? await this.hasUnprocessedInbound(session) : false;
     if (pending) this.enqueue(conversationId, () => this.handleInbound(organizationId, conversationId));
+  }
+
+  /**
+   * Liga o "digitando..." da conversa, se o agente pede e o número sabe.
+   * Aparece `typingAfterSeconds` depois da mensagem do cliente e é renovado
+   * a cada 8 s (o WhatsApp apaga o aviso sozinho em uns 10 s), até a
+   * resposta sair ou o turno acabar. Nunca derruba o atendimento: falha do
+   * aviso vira log e só.
+   */
+  private ensureTyping(conversation: Conversation, config: AiAgentConfig): void {
+    const provider = this.deps.provider;
+    if (!config.advanced.typingIndicator || !provider.sendTyping) return;
+    if (this.typing.has(conversation.id)) return;
+    const since = this.pace.get(conversation.id);
+    if (!since) return;
+    const send = (on: boolean) => {
+      provider.sendTyping?.(conversation.whatsappInstanceId, conversation.externalChatId, on).catch((err: unknown) => {
+        this.deps.logger.debug({ event: "ai_typing_failed", conversationId: conversation.id, err: String(err) });
+      });
+    };
+    const keeper: TypingKeeper = { started: false, timers: [] };
+    const startIn = Math.max(0, since.getTime() + config.advanced.typingAfterSeconds * 1000 - Date.now());
+    keeper.timers.push(
+      setTimeout(() => {
+        keeper.started = true;
+        send(true);
+        const refresh = setInterval(() => send(true), TYPING_REFRESH_MS);
+        keeper.timers.push(refresh);
+        // Teto: turno travado não deixa o cliente vendo "digitando..." para sempre.
+        keeper.timers.push(setTimeout(() => this.stopTyping(conversation), TYPING_MAX_MS));
+      }, startIn),
+    );
+    keeper.stop = () => {
+      for (const timer of keeper.timers) clearTimeout(timer as ReturnType<typeof setTimeout>);
+      if (keeper.started) send(false);
+    };
+    this.typing.set(conversation.id, keeper);
+  }
+
+  private stopTyping(conversation: Pick<Conversation, "id">): void {
+    const keeper = this.typing.get(conversation.id);
+    if (!keeper) return;
+    this.typing.delete(conversation.id);
+    keeper.stop?.();
   }
 
   private loadActive(conversationId: string): Promise<SessionRow | null> {
@@ -654,6 +732,9 @@ export class AiRuntime {
     const { prisma, logger } = this.deps;
     const organizationId = conversation.organizationId;
     const config = parseStoredAgentConfig(session.agentVersion?.config ?? session.agent.config);
+    // O "digitando..." começa já: ler o anexo e o modelo pensar também são
+    // tempo em que o cliente está esperando a resposta.
+    this.ensureTyping(conversation, config);
 
     // Agente desligado no meio do atendimento: encerra com aviso, sem deixar
     // o cliente falando com ninguém.
@@ -712,7 +793,19 @@ export class AiRuntime {
         ...(lastProcessed ? { timestamp: { gt: lastProcessed.timestamp } } : {}),
       },
       orderBy: { timestamp: "asc" },
-      select: { id: true, content: true, type: true, timestamp: true, mediaUrl: true, mimeType: true, filename: true, metadata: true },
+      select: {
+        id: true,
+        content: true,
+        type: true,
+        timestamp: true,
+        mediaUrl: true,
+        mimeType: true,
+        filename: true,
+        metadata: true,
+        senderExternalId: true,
+        senderName: true,
+        externalMessageId: true,
+      },
     });
     if (newInbound.length === 0) return;
     const newestInbound = newInbound[newInbound.length - 1] as (typeof newInbound)[number];
@@ -752,31 +845,65 @@ export class AiRuntime {
     const queryText = heardInbound.map((message) => messageText(message)).join("\n");
 
     const env = await this.buildEnvironment(session, conversation, config, settings);
+    if (newestInbound.externalMessageId) {
+      env.reactTarget = {
+        messageId: newestInbound.id,
+        externalMessageId: newestInbound.externalMessageId,
+        senderExternalId: newestInbound.senderExternalId,
+        whatsappInstanceId: conversation.whatsappInstanceId,
+        externalChatId: conversation.externalChatId,
+        assignedUserId: conversation.assignedUserId,
+      };
+    }
     // Histórico recente SEM as mensagens novas, que entram por último: o
     // modelo precisa terminar lendo o que o cliente acabou de dizer — a
     // apresentação enviada entre a mensagem e o turno não pode ficar como
     // "última fala".
+    // Em GRUPO, cada mensagem do cliente vai marcada com o nome de quem a
+    // escreveu. Sem isso o modelo via um monólogo de "cliente" sem rosto e
+    // chamava todo mundo pelo nome do grupo ("Grupo, bom dia!").
+    const speakers = conversation.type === "group" ? await this.loadGroupSpeakers(conversation) : null;
+    const speakerOf = (message: { senderExternalId: string | null; senderName: string | null }): string | null =>
+      speakers ? speakerName(speakers, message) : null;
     const history = await this.loadHistory(
       conversation.id,
       config.advanced.contextMessageLimit || settings.contextMessageLimit,
       new Set(newInbound.map((message) => message.id)),
+      speakerOf,
     );
-    const newTurns: AiChatMessage[] = heardInbound.map((message) => ({ role: "user", content: messageText(message) }));
+    const newTurns: AiChatMessage[] = heardInbound.map((message, index) => ({
+      role: "user",
+      // `ensureAttachmentInsights` devolve a mesma lista, na mesma ordem: o
+      // remetente sai da mensagem original.
+      content: withSpeaker(messageText(message), speakers ? speakerOf(newInbound[index] ?? newestInbound) : null, !!speakers),
+    }));
+    const lastSpeaker = speakers ? speakerOf(newestInbound) : null;
     const knowledge = retrieveKnowledge(
       [...env.knowledgeSources, ...(config.knowledge.includeQuickReplies ? env.quickReplies : [])],
       queryText,
     );
-    const promptContext = await this.promptContext(session, conversation, config, env, knowledge, {
-      audio: attachments.audio.enabled,
-      image: attachments.image.enabled,
-      document: attachments.document.enabled,
-    });
+    const canLookupCompany =
+      env.azevedoOsEnabled && conversation.externalSource === "azevedo-os" && !!conversation.externalReference;
+    const promptContext = await this.promptContext(
+      session,
+      conversation,
+      config,
+      env,
+      knowledge,
+      {
+        audio: attachments.audio.enabled,
+        image: attachments.image.enabled,
+        document: attachments.document.enabled,
+      },
+      { lastSpeaker, preloadCompany: canLookupCompany && agentAllowsTool(config, "lookup_company") },
+    );
     const system = buildSystemPrompt(config, promptContext);
     const tools = buildToolDefinitions(config, {
       hasKnowledge: env.knowledgeSources.length > 0 || (config.knowledge.includeQuickReplies && env.quickReplies.length > 0),
-      canLookupCompany: env.azevedoOsEnabled && conversation.externalSource === "azevedo-os" && !!conversation.externalReference,
+      canLookupCompany,
       tagNames: env.tags.map((tag) => tag.name),
       collectFieldKeys: config.dataCollection.fields.map((field) => field.key),
+      canReact: !!env.reactTarget,
     });
     const messages: AiChatMessage[] = [{ role: "system", content: system }, ...history, ...newTurns];
 
@@ -878,6 +1005,13 @@ export class AiRuntime {
         lastActivityAt: new Date(),
       },
     });
+
+    // Reagiu (👍/✅) no lugar de responder: o texto que viesse junto é o que
+    // o cliente não deve receber. Transferência ainda manda o aviso dela.
+    if (env.reacted && reply?.trim()) {
+      logger.info({ event: "ai_reply_skipped_after_reaction", sessionId: session.id });
+      reply = null;
+    }
 
     if (terminal?.kind === "transfer") {
       const message = reply?.trim() || config.handoff.transferMessage.trim();
@@ -1040,17 +1174,80 @@ export class AiRuntime {
     };
   }
 
+  /**
+   * Nome de cada pessoa do grupo, pelo identificador dela no WhatsApp. Uma
+   * consulta para o grupo inteiro (grupo de cliente tem poucas dezenas de
+   * pessoas), mais os perfis da equipe em lote.
+   *
+   * A cadeia é a mesma da tela, do mais forte para o mais fraco: nome que a
+   * equipe deu à PESSOA (`PersonProfile`), o legado por grupo, o nome que
+   * vem do WhatsApp. O pushName da própria mensagem fica para `speakerName`.
+   */
+  private async loadGroupSpeakers(conversation: Conversation): Promise<Map<string, string>> {
+    const { prisma } = this.deps;
+    const participants = await prisma.groupParticipant.findMany({
+      where: { group: { conversationId: conversation.id } },
+      select: { externalContactId: true, customName: true, name: true },
+    });
+    const profiles = await resolvePersonProfiles(
+      prisma,
+      conversation.organizationId,
+      participants.map((participant) => participant.externalContactId),
+    );
+    const names = new Map<string, string>();
+    for (const participant of participants) {
+      const profile = profiles.get(participant.externalContactId);
+      const name = (profile ? profile.customName : participant.customName) ?? participant.name;
+      if (name?.trim()) names.set(participant.externalContactId, name.trim());
+    }
+    return names;
+  }
+
+  /**
+   * O cadastro da empresa vinculada, já em linhas, para entrar no prompt.
+   * Antes ele só vinha se o modelo chamasse a ferramenta, e no teste ele não
+   * chamou: recusou o CNPJ sem nem olhar. Falha aqui não derruba o turno — a
+   * IA segue sem os dados e a ferramenta continua disponível.
+   */
+  private async loadCompanyFacts(conversation: Conversation): Promise<Array<[string, string]> | null> {
+    if (conversation.externalSource !== "azevedo-os" || !conversation.externalReference) return null;
+    try {
+      const company = await this.deps.azevedoOs.getCompany(conversation.externalReference);
+      const lines = companyFactLines(company);
+      return lines.length ? lines : null;
+    } catch (err) {
+      this.deps.logger.warn({ event: "ai_company_preload_failed", conversationId: conversation.id, error: String(err) });
+      return null;
+    }
+  }
+
   /** Histórico recente como mensagens do chat: cliente = user, equipe/IA = assistant. */
-  private async loadHistory(conversationId: string, limit: number, exclude: Set<string>): Promise<AiChatMessage[]> {
+  private async loadHistory(
+    conversationId: string,
+    limit: number,
+    exclude: Set<string>,
+    speakerOf: (message: { senderExternalId: string | null; senderName: string | null }) => string | null = () => null,
+  ): Promise<AiChatMessage[]> {
     const rows = await this.deps.prisma.message.findMany({
       where: { conversationId, deletedAt: null, type: { not: "call" } },
       orderBy: { timestamp: "desc" },
       take: limit + exclude.size,
-      select: { id: true, direction: true, content: true, type: true, senderName: true, metadata: true },
+      select: {
+        id: true,
+        direction: true,
+        content: true,
+        type: true,
+        senderName: true,
+        senderExternalId: true,
+        metadata: true,
+      },
     });
     return rows.filter((row) => !exclude.has(row.id)).slice(0, limit).reverse().map((row) => {
       const text = messageText(row);
-      if (row.direction === "inbound") return { role: "user" as const, content: text };
+      if (row.direction === "inbound") {
+        const speaker = speakerOf(row);
+        return { role: "user" as const, content: speaker ? `[${speaker}] ${text}` : text };
+      }
       // Mensagem da equipe (não da IA) vai marcada: o modelo precisa saber
       // que aquilo foi um atendente humano falando, não ele mesmo.
       const isAi = (row.metadata as { origem?: string } | null)?.origem === AI_MESSAGE_ORIGIN;
@@ -1068,6 +1265,7 @@ export class AiRuntime {
     env: ActionEnvironment,
     knowledge: KnowledgeHit[],
     attachmentReading: PromptContext["attachmentReading"],
+    extra: { lastSpeaker: string | null; preloadCompany: boolean } = { lastSpeaker: null, preloadCompany: false },
   ): Promise<PromptContext> {
     const { prisma } = this.deps;
     const [organization, department, settings, personName] = await Promise.all([
@@ -1079,7 +1277,13 @@ export class AiRuntime {
       resolveConversationPersonName(prisma, conversation.organizationId, conversation),
     ]);
     const title = conversation.customTitle || personName || conversation.title;
-    const customerName = env.state.collected.nome ?? (looksLikeName(title) ? title : null);
+    // Em grupo o título é o NOME DO GRUPO, e nunca nome de pessoa: quem é o
+    // cliente ali é quem escreveu por último.
+    const customerName =
+      conversation.type === "group"
+        ? extra.lastSpeaker
+        : (env.state.collected.nome ?? (looksLikeName(title) ? title : null));
+    const company = extra.preloadCompany ? await this.loadCompanyFacts(conversation) : null;
     return {
       agentName: session.agent.name,
       organizationName: organization?.name ?? "o escritório",
@@ -1089,9 +1293,10 @@ export class AiRuntime {
       tagNames: (await prisma.conversationTag.findMany({ where: { conversationId: conversation.id }, include: { tag: { select: { name: true } } } })).map((link) => link.tag.name),
       collected: env.state.collected,
       summary: env.state.summary,
-      company: null,
+      company,
       knowledge,
-      today: new Intl.DateTimeFormat("pt-BR", { dateStyle: "full", timeZone: settings.timezone }).format(new Date()),
+      today: formatNow(settings.timezone),
+      timezone: settings.timezone,
       remainingAiMessages: Math.max(0, config.limits.maxAiMessages - session.aiMessageCount),
       attachmentReading,
     };
@@ -1115,8 +1320,19 @@ export class AiRuntime {
     model?: string,
   ): Promise<void> {
     const { prisma, provider, io } = this.deps;
-    if (config.advanced.responseDelaySeconds > 0) {
-      await delay(config.advanced.responseDelaySeconds * 1000);
+    const counted = await prisma.aiSession.findUnique({ where: { id: session.id }, select: { aiMessageCount: true } });
+    const seconds =
+      (counted?.aiMessageCount ?? session.aiMessageCount) === 0
+        ? (config.advanced.firstResponseDelaySeconds ?? config.advanced.responseDelaySeconds)
+        : config.advanced.responseDelaySeconds;
+    // Com a mensagem do cliente à mão, o tempo conta a partir da CHEGADA
+    // dela: o que o modelo já demorou sai do total, e "10 s" é 10 s para o
+    // cliente. Sem ela (aviso pela varredura), é espera antes de enviar.
+    const since = this.pace.get(conversation.id);
+    const waitMs = since ? Math.max(0, since.getTime() + seconds * 1000 - Date.now()) : seconds * 1000;
+    if (waitMs > 1000) this.ensureTyping(conversation, config);
+    if (waitMs > 0) {
+      await delay(waitMs);
       // Humano pode ter assumido enquanto a IA "esperava para digitar" —
       // mesma trava do fim do turno (`ai_turn_discarded`), agora depois da
       // espera também: gerar a mensagem não é o único jeito de chegar tarde
@@ -1127,6 +1343,9 @@ export class AiRuntime {
         return;
       }
     }
+    // A mensagem sai e o WhatsApp apaga o "digitando..." sozinho; desligar o
+    // renovador antes impede que ele religue o aviso depois do envio.
+    this.stopTyping(conversation);
     const result = await provider.sendText(conversation.whatsappInstanceId, conversation.externalChatId, text);
     const metadata: AiMessageOriginMetadata = {
       origem: AI_MESSAGE_ORIGIN,
@@ -1548,7 +1767,8 @@ export class AiRuntime {
       summary: state.summary,
       company: null,
       knowledge,
-      today: new Intl.DateTimeFormat("pt-BR", { dateStyle: "full", timeZone: attendance.timezone }).format(new Date()),
+      today: formatNow(attendance.timezone),
+      timezone: attendance.timezone,
       remainingAiMessages: Math.max(0, config.limits.maxAiMessages - aiMessages),
       // O testador digita texto: não há anexo para ler. O que ele precisa
       // mostrar é o prompt que o agente TERIA, então a seção de anexos reflete
@@ -1850,6 +2070,34 @@ export function automationMatches(
  * a pedir que o cliente escreva nesse caso exato. Confundir os dois faria a IA
  * tratar silêncio como se o cliente nada tivesse mandado.
  */
+/**
+ * Quem escreveu uma mensagem do grupo, para marcar a fala no contexto da IA.
+ * Nunca o LID cru: identificador interno não é nome nem telefone.
+ */
+function speakerName(
+  names: Map<string, string>,
+  message: { senderExternalId: string | null; senderName: string | null },
+): string | null {
+  const byId = message.senderExternalId ? names.get(message.senderExternalId) : undefined;
+  if (byId) return byId;
+  const pushName = message.senderName?.trim();
+  if (pushName && looksLikeName(pushName)) return pushName;
+  const id = message.senderExternalId;
+  if (id && id.endsWith("@s.whatsapp.net")) return formatPhone(id.split("@")[0] ?? "");
+  return null;
+}
+
+/** A fala do grupo marcada com o nome; sem nome conhecido, marcada como de alguém do grupo. */
+function withSpeaker(text: string, speaker: string | null, isGroup: boolean): string {
+  if (!isGroup) return text;
+  return `[${speaker ?? "Pessoa do grupo"}] ${text}`;
+}
+
+/** "Agora" no fuso do escritório, com data e hora. */
+function formatNow(timeZone: string): string {
+  return new Intl.DateTimeFormat("pt-BR", { dateStyle: "full", timeStyle: "short", timeZone }).format(new Date());
+}
+
 function messageText(message: { content: string | null; type: string; metadata?: unknown }): string {
   if (message.type === "text") return message.content ?? "";
   const insight = readAiAttachmentInsight(message.metadata);

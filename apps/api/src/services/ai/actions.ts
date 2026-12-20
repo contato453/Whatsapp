@@ -1,13 +1,18 @@
 import type { PrismaClient } from "@azvchat/database";
+import { companyFactLines } from "./company-facts.js";
 import { z } from "zod";
 import {
+  AI_REACTION_EMOJIS,
   AI_SETTABLE_STATUSES,
   agentAllowsTool,
   AI_TOOL_NAMES,
   type AiAgentConfig,
   type AiToolName,
   type ConversationStatus,
+  RealtimeEvents,
 } from "@azvchat/shared";
+import type { WhatsAppProvider } from "@azvchat/whatsapp";
+import { conversationAudience } from "../../realtime/socket.js";
 import type { Logger } from "pino";
 import type { Server } from "socket.io";
 import type { AzevedoOsClient } from "../azevedo-os-client.js";
@@ -51,6 +56,20 @@ export interface ActionEnvironment {
   /** Respostas rápidas que valem para a conversa, quando o agente as usa como conhecimento. */
   quickReplies: KnowledgeSourceInput[];
   azevedoOsEnabled: boolean;
+  /**
+   * A mensagem do cliente a que `react_to_message` reage: a mais recente do
+   * turno. Ausente no testador e quando a mensagem não tem id do WhatsApp.
+   */
+  reactTarget?: {
+    messageId: string;
+    externalMessageId: string;
+    senderExternalId: string | null;
+    whatsappInstanceId: string;
+    externalChatId: string;
+    assignedUserId: string | null;
+  };
+  /** Já reagiu neste turno? O motor usa para não mandar texto por cima. */
+  reacted?: boolean;
 }
 
 export type TerminalAction =
@@ -74,6 +93,8 @@ export interface ActionDeps {
   io: Server;
   logger: Logger;
   azevedoOs: AzevedoOsClient;
+  /** Só a reação usa. Opcional para os testes que não falam com o WhatsApp. */
+  provider?: WhatsAppProvider;
 }
 
 const schemas = {
@@ -93,6 +114,7 @@ const schemas = {
     summary: z.string().max(4000).default(""),
   }),
   finish_conversation: z.object({ summary: z.string().max(2000).default("") }),
+  react_to_message: z.object({ emoji: z.enum(AI_REACTION_EMOJIS) }),
 } satisfies Record<AiToolName, z.ZodTypeAny>;
 
 function isToolName(name: string): name is AiToolName {
@@ -259,16 +281,9 @@ export async function executeTool(
       try {
         const company = await deps.azevedoOs.getCompany(conversation.externalReference);
         stamp(env.state, name);
-        // Só cadastro. Nada financeiro atravessa (ver CLAUDE.md §15).
-        const lines = [
-          company.legalName ? `Razão social: ${company.legalName}` : null,
-          company.tradeName ? `Nome fantasia: ${company.tradeName}` : null,
-          company.cnpj ? `CNPJ: ${company.cnpj}` : null,
-          company.companyNumber ? `Número da empresa: ${company.companyNumber}` : null,
-          company.statusLabel ?? company.status ? `Situação: ${company.statusLabel ?? company.status}` : null,
-          company.taxRegime ? `Regime tributário: ${company.taxRegime}` : null,
-          company.payrollInfo ? `Folha de pagamento: ${company.payrollInfo}` : null,
-        ].filter((line): line is string => line != null);
+        // Tudo o que o Azevedo-OS manda da empresa vinculada, e só dela (o id
+        // vem da conversa, nunca do modelo). Nada financeiro atravessa (§15).
+        const lines = companyFactLines(company).map(([label, value]) => `${label}: ${value}`);
         return done(name, lines.length ? lines.join("\n") : "Empresa vinculada sem dados de cadastro preenchidos.");
       } catch (err) {
         deps.logger.warn({ event: "ai_lookup_company_failed", conversationId: conversation.id, error: String(err) });
@@ -288,6 +303,51 @@ export async function executeTool(
         need: need.trim(),
         summary: summary.trim(),
       });
+    }
+
+    case "react_to_message": {
+      const { emoji } = args as { emoji: (typeof AI_REACTION_EMOJIS)[number] };
+      const target = env.reactTarget;
+      if (!target) return blocked(name, "não há mensagem do cliente para reagir.");
+      if (env.reacted) return blocked(name, "já reagiu à mensagem do cliente neste turno.");
+      if (live) {
+        if (!deps.provider) return blocked(name, "o número não está disponível para reagir.");
+        await deps.provider.sendReaction(
+          target.whatsappInstanceId,
+          target.externalChatId,
+          {
+            externalMessageId: target.externalMessageId,
+            fromMe: false,
+            participantExternalId: conversation.type === "group" ? target.senderExternalId : null,
+          },
+          emoji,
+        );
+        // A mesma linha que a reação feita pela tela grava (`me:<org>`): é
+        // o número do escritório reagindo, e a bolha mostra igual.
+        const ownKey = `me:${conversation.organizationId}`;
+        await prisma.messageReaction.upsert({
+          where: { messageId_senderExternalId: { messageId: target.messageId, senderExternalId: ownKey } },
+          update: { emoji, senderName: env.agent.name },
+          create: { messageId: target.messageId, emoji, senderExternalId: ownKey, senderName: env.agent.name, fromMe: true },
+        });
+        const reactions = await prisma.messageReaction.findMany({ where: { messageId: target.messageId } });
+        deps.io
+          .to(
+            conversationAudience(conversation.organizationId, {
+              whatsappInstanceId: target.whatsappInstanceId,
+              departmentId: conversation.departmentId,
+              assignedUserId: target.assignedUserId,
+            }),
+          )
+          .emit(RealtimeEvents.MessageReaction, {
+            conversationId: conversation.id,
+            messageId: target.messageId,
+            reactions: reactions.map((entry) => ({ emoji: entry.emoji, senderName: entry.senderName, fromMe: entry.fromMe })),
+          });
+      }
+      env.reacted = true;
+      stamp(env.state, name);
+      return done(name, `Reagiu com ${emoji} à mensagem do cliente. Não escreva texto nenhum agora.`);
     }
 
     case "finish_conversation": {

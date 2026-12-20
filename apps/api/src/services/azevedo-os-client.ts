@@ -2,7 +2,10 @@ import { z } from "zod";
 import type { Logger } from "pino";
 import type {
   AzevedoOsCompany,
+  AzevedoOsCompanyDetails,
   AzevedoOsContact,
+  AzevedoOsGroupCompany,
+  AzevedoOsPartner,
   AzevedoOsRequestLink,
   AzevedoOsRequestLinkType,
 } from "@azvchat/shared";
@@ -179,6 +182,150 @@ function readContacts(raw: Record<string, unknown>): AzevedoOsContact[] {
   return [];
 }
 
+/* --------------------------------------------------------------- *
+ * Cadastro estendido (para a IA)
+ * --------------------------------------------------------------- */
+
+/**
+ * Nomes aceitos para o cadastro estendido. O contrato publicado será
+ * camelCase; os nomes em português entram pelo mesmo motivo do resto do
+ * arquivo: um rename lá não pode esvaziar o que a IA sabe aqui.
+ */
+const DETAIL_ALIASES = {
+  email: ["email", "e-mail"],
+  phone: ["phone", "telefone"],
+  address: ["address", "endereco"],
+  zipCode: ["zipCode", "zip_code", "cep"],
+  addressComplement: ["addressComplement", "address_complement", "complemento"],
+  openingDate: ["openingDate", "opening_date", "dataAbertura", "data_abertura"],
+  mainActivity: ["mainActivity", "main_activity", "cnaePrincipal", "cnae_principal"],
+  secondaryActivities: ["secondaryActivities", "secondary_activities", "cnaesSecundarios", "cnaes_secundarios"],
+  legalNature: ["legalNature", "legal_nature", "naturezaJuridica", "natureza_juridica"],
+  size: ["size", "porte"],
+  stateRegistration: ["stateRegistration", "state_registration", "inscricaoEstadual", "inscricao_estadual"],
+  municipalRegistration: [
+    "municipalRegistration",
+    "municipal_registration",
+    "inscricaoMunicipal",
+    "inscricao_municipal",
+  ],
+  employeeCount: ["employeeCount", "employee_count", "vidas", "funcionarios"],
+  partners: ["partners", "socios"],
+  groupName: ["groupName", "group_name", "grupoNome", "grupo_nome"],
+  groupCompanies: ["groupCompanies", "group_companies", "empresasDoGrupo", "empresas_do_grupo"],
+} as const;
+
+const PARTNER_ALIASES = {
+  name: ["name", "nome"],
+  role: ["role", "cargo", "qualificacao"],
+  document: ["document", "cpfCnpj", "cpf_cnpj", "documento"],
+  share: ["share", "percentual", "participacao"],
+  legalRepresentative: ["legalRepresentative", "legal_representative", "responsavelLegal", "responsavel_legal"],
+} as const;
+
+/** O cadastro estendido pode vir dentro de `details` ou solto na empresa. */
+const DETAILS_CONTAINER = ["details", "detalhes", "cadastro"] as const;
+
+function readRecords(raw: Record<string, unknown>, keys: readonly string[]): Record<string, unknown>[] {
+  for (const key of keys) {
+    const value = raw[key];
+    if (!Array.isArray(value)) continue;
+    return value.filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null);
+  }
+  return [];
+}
+
+/** Lista de textos ("cnaesSecundarios" pode vir como array) vira uma linha só. */
+function readTextOrList(raw: Record<string, unknown>, keys: readonly string[]): string | null {
+  for (const key of keys) {
+    const value = raw[key];
+    if (Array.isArray(value)) {
+      const itens = value
+        .map((item) => (typeof item === "string" ? item.trim() : typeof item === "number" ? String(item) : ""))
+        .filter((item) => item.length > 0);
+      if (itens.length > 0) return itens.join("; ");
+    }
+  }
+  return readText(raw, keys);
+}
+
+function readBoolean(raw: Record<string, unknown>, keys: readonly string[]): boolean {
+  for (const key of keys) {
+    if (raw[key] === true) return true;
+  }
+  return false;
+}
+
+/** Participação: número vira "50%", texto passa como veio. */
+function readShare(raw: Record<string, unknown>): string | null {
+  for (const key of PARTNER_ALIASES.share) {
+    const value = raw[key];
+    if (typeof value === "number" && Number.isFinite(value)) return `${value}%`;
+  }
+  return readText(raw, PARTNER_ALIASES.share);
+}
+
+function readPartners(raw: Record<string, unknown>): AzevedoOsPartner[] {
+  return readRecords(raw, DETAIL_ALIASES.partners)
+    .map((item) => ({
+      name: readText(item, PARTNER_ALIASES.name) ?? "",
+      role: readText(item, PARTNER_ALIASES.role),
+      document: readText(item, PARTNER_ALIASES.document),
+      share: readShare(item),
+      legalRepresentative: readBoolean(item, PARTNER_ALIASES.legalRepresentative),
+    }))
+    .filter((partner) => partner.name.length > 0);
+}
+
+function readGroupCompanies(raw: Record<string, unknown>): AzevedoOsGroupCompany[] {
+  return readRecords(raw, DETAIL_ALIASES.groupCompanies)
+    .map((item) => ({
+      legalName: readText(item, FIELD_ALIASES.legalName) ?? "",
+      tradeName: readText(item, FIELD_ALIASES.tradeName),
+      cnpj: readText(item, FIELD_ALIASES.cnpj),
+      companyNumber: readText(item, FIELD_ALIASES.companyNumber),
+    }))
+    .filter((company) => company.legalName.length > 0);
+}
+
+/**
+ * O cadastro estendido, ou `undefined` quando o Azevedo-OS não mandou nada
+ * dele. Devolver um objeto vazio faria a IA "saber" que a empresa não tem
+ * endereço nem sócio, quando o certo é "não foi informado".
+ */
+export function readCompanyDetails(raw: Record<string, unknown>): AzevedoOsCompanyDetails | undefined {
+  let source = raw;
+  for (const key of DETAILS_CONTAINER) {
+    const value = raw[key];
+    if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+      source = value as Record<string, unknown>;
+      break;
+    }
+  }
+  const details: AzevedoOsCompanyDetails = {
+    email: readText(source, DETAIL_ALIASES.email),
+    phone: readText(source, DETAIL_ALIASES.phone),
+    address: readText(source, DETAIL_ALIASES.address),
+    zipCode: readText(source, DETAIL_ALIASES.zipCode),
+    addressComplement: readText(source, DETAIL_ALIASES.addressComplement),
+    openingDate: readText(source, DETAIL_ALIASES.openingDate),
+    mainActivity: readText(source, DETAIL_ALIASES.mainActivity),
+    secondaryActivities: readTextOrList(source, DETAIL_ALIASES.secondaryActivities),
+    legalNature: readText(source, DETAIL_ALIASES.legalNature),
+    size: readText(source, DETAIL_ALIASES.size),
+    stateRegistration: readText(source, DETAIL_ALIASES.stateRegistration),
+    municipalRegistration: readText(source, DETAIL_ALIASES.municipalRegistration),
+    employeeCount: readText(source, DETAIL_ALIASES.employeeCount),
+    partners: readPartners(source),
+    groupName: readText(source, DETAIL_ALIASES.groupName),
+    groupCompanies: readGroupCompanies(source),
+  };
+  const hasAnything = Object.values(details).some((value) =>
+    Array.isArray(value) ? value.length > 0 : value !== null,
+  );
+  return hasAnything ? details : undefined;
+}
+
 /** Mesmo formato do slug de página do Azevedo-OS (ver `requestLinkTypeFromVariable`). */
 const REQUEST_LINK_TYPE = /^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/;
 
@@ -343,6 +490,7 @@ export function normalizeCompany(raw: RawCompany): AzevedoOsCompany {
     payrollInfo: readText(record, FIELD_ALIASES.payrollInfo),
     contacts: readContacts(record),
     requestLinks: readRequestLinks(record),
+    details: readCompanyDetails(record),
   };
 }
 

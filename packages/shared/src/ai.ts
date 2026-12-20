@@ -490,8 +490,18 @@ export const AI_TOOL_NAMES = [
   "lookup_company",
   "transfer_to_human",
   "finish_conversation",
+  "react_to_message",
 ] as const;
 export type AiToolName = (typeof AI_TOOL_NAMES)[number];
+
+/**
+ * Os emojis com que a IA pode reagir a uma mensagem do cliente. Lista
+ * fechada de propósito: reação é o fecho de uma conversa (o cliente
+ * agradeceu), e um emoji fora do tom da casa no grupo do cliente seria pior
+ * do que nenhum.
+ */
+export const AI_REACTION_EMOJIS = ["👍", "✅"] as const;
+export type AiReactionEmoji = (typeof AI_REACTION_EMOJIS)[number];
 
 export const AI_TOOL_LABELS: Record<AiToolName, string> = {
   save_collected_data: "Registrar dado coletado",
@@ -505,6 +515,7 @@ export const AI_TOOL_LABELS: Record<AiToolName, string> = {
   lookup_company: "Consultar empresa (Azevedo-OS)",
   transfer_to_human: "Transferir para humano",
   finish_conversation: "Finalizar atendimento",
+  react_to_message: "Reagir à mensagem do cliente",
 };
 
 /**
@@ -541,6 +552,7 @@ export const AI_CAPABILITY_KEYS = [
   "lookup_company",
   "transfer",
   "finish",
+  "react",
   "send_links",
 ] as const;
 export type AiCapabilityKey = (typeof AI_CAPABILITY_KEYS)[number];
@@ -664,6 +676,14 @@ export const AI_CAPABILITIES: readonly AiCapabilityDefinition[] = [
     description: "Marca a conversa como concluída quando o cliente foi atendido por completo.",
     tool: "finish_conversation",
     default: true,
+  },
+  {
+    key: "react",
+    label: "Reagir à mensagem do cliente",
+    description:
+      "Quando o cliente só agradece ou se despede, a IA reage à mensagem dele com 👍 (ou ✅, se o cliente for bem amigável) em vez de mandar mais um texto.",
+    tool: "react_to_message",
+    default: false,
   },
   {
     key: "send_links",
@@ -826,14 +846,31 @@ export interface AiAgentConfig {
     /** Quantas mensagens recentes da conversa vão a cada chamada. */
     contextMessageLimit: number;
     /**
-     * Espera, em segundos, entre o modelo decidir o texto e a mensagem sair
-     * de verdade pelo WhatsApp — simula o tempo de digitação de uma pessoa,
-     * para o atendimento não parecer instantâneo/robótico. 0 (padrão) é
-     * imediato, o comportamento de sempre; vale para TODA mensagem que a IA
-     * manda (apresentação, resposta, transferência, encerramento e aviso de
-     * fallback), porque a espera fica dentro do envio, não de um caminho só.
+     * Tempo de resposta, em segundos, para simular uma pessoa digitando, para
+     * o atendimento não parecer instantâneo/robótico. Na resposta a uma
+     * mensagem do cliente ele é contado a partir da CHEGADA da mensagem (o
+     * debounce e o tempo do modelo já estão dentro dele): 10 é "a resposta
+     * sai uns 10 s depois que o cliente escreveu", e não 10 s a mais por cima
+     * do que o modelo demorou. Sem mensagem do cliente para medir (aviso de
+     * encerramento pela varredura, por exemplo), vale como espera antes de
+     * enviar. 0 (padrão) é imediato, o comportamento de sempre.
      */
     responseDelaySeconds: number;
+    /**
+     * O mesmo tempo, só para a PRIMEIRA mensagem da IA no atendimento.
+     * Nulo (padrão) usa `responseDelaySeconds`. Existe porque quem chega
+     * escrevendo estranha a resposta imediata, e quem já está conversando
+     * estranha a demora: o caso de origem é 15 s na primeira e 10 s depois.
+     */
+    firstResponseDelaySeconds: number | null;
+    /**
+     * Mostrar "digitando..." no WhatsApp enquanto a resposta não sai, a
+     * partir de `typingAfterSeconds` depois da mensagem do cliente. Desligado
+     * por padrão: liga junto com um tempo de resposta, senão a resposta sai
+     * antes de o aviso aparecer.
+     */
+    typingIndicator: boolean;
+    typingAfterSeconds: number;
     /**
      * Quando este agente pode iniciar atendimento, em relação ao expediente
      * de `AttendanceSettings` — "a qualquer hora" (padrão, o comportamento
@@ -886,6 +923,7 @@ export const AI_CONFIG_LIMITS = {
   // Teto de 60s: mais que isso é o cliente achando que a IA travou, não que
   // está digitando — e o debounce de entrada (2,5s) já é uma espera à parte.
   responseDelaySeconds: { min: 0, max: 60, default: 0 },
+  typingAfterSeconds: { min: 0, max: 30, default: 5 },
 } as const;
 
 export const AI_DEFAULT_TRANSFER_MESSAGE =
@@ -942,6 +980,9 @@ export function defaultAiAgentConfig(): AiAgentConfig {
       temperature: null,
       contextMessageLimit: AI_CONFIG_LIMITS.contextMessageLimit.default,
       responseDelaySeconds: AI_CONFIG_LIMITS.responseDelaySeconds.default,
+      firstResponseDelaySeconds: null,
+      typingIndicator: false,
+      typingAfterSeconds: AI_CONFIG_LIMITS.typingAfterSeconds.default,
       scheduleMode: DEFAULT_SCHEDULE_MODE,
       conversationType: "any",
     },

@@ -36,11 +36,21 @@ export interface PromptContext {
   collected: Record<string, string>;
   /** Resumo do atendimento até aqui (memória curta), quando existe. */
   summary: string | null;
-  /** Empresa vinculada (Azevedo-OS), quando a consulta é permitida. Só campos de cadastro. */
-  company: Record<string, string> | null;
+  /**
+   * Empresa vinculada (Azevedo-OS), quando a consulta é permitida: as linhas
+   * de `companyFactLines`, na ordem. Lista e não objeto porque um rótulo se
+   * repete (vários sócios, vários contatos).
+   */
+  company: Array<[label: string, value: string]> | null;
   knowledge: KnowledgeHit[];
-  /** "hoje" no fuso do escritório, já formatado. */
+  /**
+   * "Agora" no fuso do escritório, já formatado COM A HORA ("sábado, 19 de
+   * dezembro de 2026, 20:00"). A hora entrou porque, só com a data, o modelo
+   * chutava o cumprimento e dizia "bom dia" às oito da noite.
+   */
   today: string;
+  /** Nome do fuso que `today` usa, para o modelo não converter sozinho. */
+  timezone?: string;
   /** Quantas mensagens a IA ainda pode enviar neste atendimento. */
   remainingAiMessages: number;
   /**
@@ -81,7 +91,7 @@ export function buildSystemPrompt(config: AiAgentConfig, context: PromptContext)
   const parts: string[] = [];
 
   parts.push(
-    `Você é "${context.agentName}", assistente virtual de atendimento por WhatsApp do escritório ${context.organizationName}. Hoje é ${context.today}. Você conversa com um cliente (ou potencial cliente) pelo WhatsApp. Responda SEMPRE em português do Brasil.`,
+    `Você é "${context.agentName}", assistente virtual de atendimento por WhatsApp do escritório ${context.organizationName}. Agora é ${context.today}${context.timezone ? ` (fuso ${context.timezone})` : ""}: use esta hora para cumprimentar (bom dia até 11h59, boa tarde até 17h59, boa noite depois). Você conversa com um cliente (ou potencial cliente) pelo WhatsApp. Responda SEMPRE em português do Brasil.`,
   );
 
   parts.push(section("Objetivo", config.objective || "Atender o cliente com cordialidade e encaminhar o que não puder resolver."));
@@ -220,15 +230,21 @@ export function buildSystemPrompt(config: AiAgentConfig, context: PromptContext)
 
   // 6. Dados oficiais do sistema.
   const factLines = [
-    context.customerName ? `Nome do cliente (cadastro): ${context.customerName}` : "Nome do cliente: ainda desconhecido",
+    context.conversationType === "group"
+      ? context.customerName
+        ? `Quem escreveu por último no grupo: ${context.customerName}. Cada mensagem do grupo chega marcada com o nome de quem a escreveu; responda a essa pessoa pelo primeiro nome. O nome do grupo NÃO é nome de pessoa.`
+        : "Grupo: cada mensagem chega marcada com o nome de quem a escreveu, quando conhecido. O nome do grupo NÃO é nome de pessoa."
+      : context.customerName
+        ? `Nome do cliente (cadastro): ${context.customerName}`
+        : "Nome do cliente: ainda desconhecido",
     `Tipo de conversa: ${context.conversationType === "group" ? "grupo" : "individual"}`,
     context.departmentName ? `Departamento do atendimento: ${context.departmentName}` : "",
     context.tagNames.length ? `Etiquetas atuais: ${context.tagNames.join(", ")}` : "",
     `Mensagens que você ainda pode enviar neste atendimento: ${context.remainingAiMessages}`,
   ].filter(Boolean);
   if (context.company) {
-    for (const [label, value] of Object.entries(context.company)) {
-      factLines.push(`Empresa vinculada — ${label}: ${value}`);
+    for (const [label, value] of context.company) {
+      factLines.push(`Empresa vinculada (a ÚNICA desta conversa) — ${label}: ${value}`);
     }
   }
   parts.push(section("Dados oficiais do sistema (prevalecem sobre o que o cliente disser)", bulletList(factLines)));

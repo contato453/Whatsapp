@@ -642,6 +642,7 @@ POST   /integrations/messages           (token de máquina, NÃO sessão; ver a 
 GET    /integrations/read/users                       (chave de LEITURA de máquina; ver a seção 27)
 GET    /integrations/read/conversations?userId=&match=sent|assigned|any&from=&to=&page=&limit=
 GET    /integrations/read/conversations/:id/messages?from=&to=&page=&limit=
+GET    /integrations/read/ai-balance              (saldo estimado do crédito da IA)
 
 GET    /ai/providers                 PUT /ai/providers/:provider   (admin; a chave sobe UMA vez,
 POST   /ai/providers/:provider/test  POST /ai/providers/:provider/disconnect   volta só o hint)
@@ -3949,6 +3950,44 @@ Decisões que não são opcionais:
   antes de ele estourar contexto e custo. Nada disso encosta em `lib/access.ts` nem em
   `media-storage.ts`.
 
+**A EMPRESA VINCULADA, A HORA E QUEM FALA NO GRUPO entram no contexto** (dezembro de 2026, do
+primeiro teste do agente da CS). Três defeitos de uma vez: o agente recusou o CNPJ sem consultar a
+empresa, cumprimentou com "Grupo, bom dia!" às 20h, e não sabia quem escrevia no grupo. Hoje:
+(1) com a capacidade `lookup_company` ligada e a conversa vinculada, o cadastro da empresa entra
+PRONTO na seção "Dados oficiais do sistema" (`loadCompanyFacts`), além da ferramenta; a lista sai de
+`services/ai/company-facts.ts`, fonte única dos dois caminhos, e o id é sempre o `externalReference`
+da própria conversa, nunca um argumento do modelo, então não há como ler outra empresa. Falha do
+Azevedo-OS não derruba o turno (log `ai_company_preload_failed`). (2) `today` leva a HORA, no fuso
+do escritório, e o prompt diz como cumprimentar por ela. (3) Em grupo, cada fala do cliente vai
+marcada como `[Nome] texto` (`loadGroupSpeakers`, pela mesma cadeia da tela: `PersonProfile`,
+legado do grupo, nome do WhatsApp, pushName que pareça nome, telefone; nunca o LID), e o "nome do
+cliente" passa a ser quem escreveu por último, nunca o título do grupo. O contrato do Azevedo-OS
+ganhou o campo opcional `details` (`AzevedoOsCompanyDetails`: endereço, sócios, CNAE, inscrições,
+funcionários na folha, empresas do mesmo grupo), lido com tolerância e AUSENTE até o Portal mandar;
+ele fica só no servidor, porque `serializeAzevedoOsCompany` monta o card campo a campo. Campo
+financeiro (honorário, faturamento, inadimplência) não tem leitor no contrato, de propósito, e há
+teste que fica vermelho se um deles chegar ao prompt.
+
+**TEMPO DE RESPOSTA, "DIGITANDO..." E REAÇÃO** (dezembro de 2026, pedido do Lincoln no
+teste do agente da CS: 15 s na primeira resposta, 10 s nas seguintes, "digitando..." 5 s depois
+da mensagem do cliente, e um 👍 em vez de texto quando o cliente só agradece). Decisões: (1)
+`responseDelaySeconds` passou a contar da CHEGADA da mensagem do cliente (`Message.createdAt`,
+relógio nosso), e não mais por cima do que o modelo demorou: "10 s" é o que o cliente espera.
+A régua vive no mapa `pace` do runtime, só durante o `handleInbound`; sem ela (aviso de
+encerramento pela varredura) o número volta a ser espera antes de enviar.
+`firstResponseDelaySeconds` (nulo = o mesmo) vale para a primeira mensagem da IA no
+atendimento, contada pelo `aiMessageCount` relido do banco. (2) O "digitando..." é o método
+OPCIONAL `sendTyping` do provider (AstraCalls `POST /messages/typing`, Baileys
+`sendPresenceUpdate`), ligado por `typingIndicator` e `typingAfterSeconds`, renovado a cada 8 s
+(o WhatsApp apaga em uns 10), com teto de 90 s, desligado antes do `sendText` (senão o
+renovador religaria o aviso depois da mensagem) e no fim do turno. Falha do aviso nunca derruba
+o turno. (3) A reação é a ferramenta `react_to_message` (capacidade `react`, padrão
+desligada), com lista FECHADA de emojis (`AI_REACTION_EMOJIS`: 👍 e ✅), só sobre a mensagem
+mais recente do turno, gravada na mesma `MessageReaction` (`me:<org>`) da reação feita pela
+tela e publicada com `message:reaction`. Reagiu, o texto que o modelo mandasse junto é
+descartado (`ai_reply_skipped_after_reaction`): o pedido é "em vez de responder". Coberto por
+`ai-runtime.test.ts` ("tempo de resposta, digitando e reação").
+
 **Saldo ESTIMADO do crédito** (`services/ai/balance.ts`, card no topo da aba Visão geral).
 A OpenAI não tem consulta de saldo pré-pago para chave de API (o `fetchBilling` só dá custo
 faturado, e só com Admin key), então o saldo é uma CONTA: o último "saldo informado" que o
@@ -5056,6 +5095,10 @@ internet e sem usar o login de uma pessoa. Código:
   com `transcription.status = "none"`.
 - **Cada acesso vai para o `AuditLog`** (`read_api.accessed`, com rota e filtros,
   nunca conteúdo).
+- **Saldo estimado da IA**: `GET /integrations/read/ai-balance` devolve a mesma conta da aba Visão
+  geral (`loadAiBalance`), em dólar, SEM os lançamentos (eles levam o nome de quem lançou). Existe
+  para uma verificação agendada avisar o escritório quando o crédito chegar perto do fim; continua
+  sendo estimativa, e a resposta diz isso (`estimated: true`).
 - **Autor de cada mensagem**: `atendente` (saída com `sentByUserId`), `contato`
   (entrada, com nome e telefone de quem escreveu, inclusive em grupo) e `sistema`
   (saída sem pessoa: automação, IA, integração, disparo; `origin` traz

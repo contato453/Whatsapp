@@ -1,4 +1,5 @@
 import {
+  AI_REACTION_EMOJIS,
   AI_SETTABLE_STATUSES,
   agentAllowsTool,
   type AiAgentConfig,
@@ -22,6 +23,12 @@ export interface ToolContext {
   tagNames: string[];
   /** Campos de coleta configurados (chave) — vão no schema como enum. */
   collectFieldKeys: string[];
+  /**
+   * Há uma mensagem do cliente com id do WhatsApp para reagir, e o número
+   * sabe reagir. Opcional: quem não informa (testador antigo) não ganha a
+   * ferramenta.
+   */
+  canReact?: boolean;
 }
 
 function definition(
@@ -161,6 +168,16 @@ export function buildToolDefinitions(config: AiAgentConfig, context: ToolContext
         "Encerra o atendimento como resolvido, quando o cliente foi atendido por completo e se despediu. Depois desta chamada você NÃO responde mais.",
         { summary: { type: "string", description: "Resumo do atendimento em uma ou duas frases" } },
         ["summary"],
+      ),
+    );
+  }
+  if (allow("react_to_message") && context.canReact) {
+    tools.push(
+      definition(
+        "react_to_message",
+        "Reage à última mensagem do cliente com um emoji, NO LUGAR de responder com texto. Use só quando a mensagem do cliente apenas agradece, confirma ou se despede (\"obrigado\", \"ok, valeu\", \"perfeito, até mais\") e não há nada a responder. Use 👍 por padrão e ✅ quando o cliente for bem caloroso. Depois desta chamada não escreva texto nenhum. Se a mensagem também perguntar ou pedir algo, responda normalmente e não reaja.",
+        { emoji: { type: "string", enum: [...AI_REACTION_EMOJIS] } },
+        ["emoji"],
       ),
     );
   }

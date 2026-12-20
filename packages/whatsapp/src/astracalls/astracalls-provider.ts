@@ -592,6 +592,11 @@ export class AstraCallsProvider implements WhatsAppProvider {
     });
   }
 
+  async sendTyping(instanceId: string, chatId: string, typing: boolean): Promise<void> {
+    const sid = await this.requireSid(instanceId);
+    await this.client.typing(sid, { to: chatId, typing });
+  }
+
   async sendPoll(
     instanceId: string,
     chatId: string,

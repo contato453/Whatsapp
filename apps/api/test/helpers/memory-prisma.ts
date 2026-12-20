@@ -55,6 +55,8 @@ const RELATIONS: Record<string, Record<string, Relation>> = {
     session: { localKey: "sessionId", table: "aiSession" },
   },
   aiCreditEntry: { createdBy: { localKey: "createdById", table: "user" } },
+  // A IA marca cada fala do grupo com o nome de quem escreveu.
+  groupParticipant: { group: { localKey: "groupId", table: "whatsAppGroup" } },
   // O chip de atendimento automático da lista lê o nome do fluxo pela execução.
   automationExecution: { flow: { localKey: "flowId", table: "automationFlow" } },
   followUpExecution: { rule: { localKey: "ruleId", table: "followUpRule" } },
@@ -97,6 +99,7 @@ export class MemoryPrisma {
     for (const name of [
       "organization", "user", "department", "whatsAppInstance", "conversation", "message", "contact", "tag", "tagDepartment",
       "conversationTag", "internalNote", "scheduledMessage", "conversationAssignmentHistory", "personProfile",
+      "whatsAppGroup", "groupParticipant", "messageReaction",
       "attendanceSettings", "attendanceBusinessHours", "attendanceLoginHours", "quickReply", "rolePermission",
       "userWhatsAppInstance", "userDepartment", "auditLog",
       "aiProviderConfig", "aiSettings", "aiAgent", "aiAgentDepartment", "aiAgentVersion", "aiKnowledgeSource",

@@ -888,6 +888,11 @@ export class QrCodeWhatsAppProvider implements WhatsAppProvider {
     };
   }
 
+  async sendTyping(instanceId: string, chatId: string, typing: boolean): Promise<void> {
+    const socket = this.requireSocket(instanceId);
+    await socket.sendPresenceUpdate(typing ? "composing" : "paused", chatId);
+  }
+
   async sendReaction(
     instanceId: string,
     chatId: string,

@@ -67,6 +67,62 @@ export interface AzevedoOsCompany {
    * preencher, que é o que a atendente precisa ver antes de mandar.
    */
   requestLinks: AzevedoOsRequestLink[];
+  /**
+   * O resto do cadastro da empresa (endereço, sócios, CNAE, inscrições,
+   * empresas do mesmo grupo...), para o ATENDIMENTO POR IA. Opcional e
+   * ausente até o Azevedo-OS passar a mandar: quem lê trata ausência como
+   * "não informado", nunca como erro.
+   *
+   * Fica fora do card de propósito: `serializeAzevedoOsCompany` monta a
+   * resposta da tela campo a campo e não copia isto. Quem lê é só a IA, e só
+   * da empresa vinculada à conversa que ela atende.
+   */
+  details?: AzevedoOsCompanyDetails;
+}
+
+/** Sócio da empresa, como o Azevedo-OS devolve. */
+export interface AzevedoOsPartner {
+  name: string;
+  /** Cargo ou qualificação ("Sócio administrador"). */
+  role: string | null;
+  /** CPF ou CNPJ do sócio. */
+  document: string | null;
+  /** Participação no capital, já como texto ("50%"). */
+  share: string | null;
+  legalRepresentative: boolean;
+}
+
+/** Outra empresa do MESMO grupo da empresa vinculada. */
+export interface AzevedoOsGroupCompany {
+  legalName: string;
+  tradeName: string | null;
+  cnpj: string | null;
+  companyNumber: string | null;
+}
+
+/**
+ * Cadastro estendido da empresa. Cada campo é independente e pode faltar:
+ * o contrato externo cresce aos poucos, e o que não veio simplesmente não
+ * entra no que a IA sabe.
+ */
+export interface AzevedoOsCompanyDetails {
+  email: string | null;
+  phone: string | null;
+  address: string | null;
+  zipCode: string | null;
+  addressComplement: string | null;
+  openingDate: string | null;
+  mainActivity: string | null;
+  secondaryActivities: string | null;
+  legalNature: string | null;
+  size: string | null;
+  stateRegistration: string | null;
+  municipalRegistration: string | null;
+  /** Quantas pessoas a empresa tem na folha ("vidas"). */
+  employeeCount: string | null;
+  partners: AzevedoOsPartner[];
+  groupName: string | null;
+  groupCompanies: AzevedoOsGroupCompany[];
 }
 
 /**
