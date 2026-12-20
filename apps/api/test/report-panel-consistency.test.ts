@@ -341,6 +341,10 @@ async function buildApp(): Promise<FastifyInstance> {
       companyIds: async () => ({ ids: [], truncated: false }),
       requestLinkTypes: async () => [],
       companyWebUrl: () => null,
+      searchCompanyDrive: async () => ({ files: [], truncated: false, folderConfigured: false }),
+      downloadCompanyDriveFile: async () => {
+        throw new Error("não usado");
+      },
     } as AzevedoOsClient,
     logger: { warn: () => undefined, info: () => undefined },
     io: { to: () => ({ emit: () => undefined }) },

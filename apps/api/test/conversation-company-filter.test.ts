@@ -93,6 +93,10 @@ function fakeAzevedoOs(overrides: Partial<AzevedoOsClient> = {}): AzevedoOsClien
     },
     requestLinkTypes: async () => [],
     companyWebUrl: () => null,
+    searchCompanyDrive: async () => ({ files: [], truncated: false, folderConfigured: false }),
+    downloadCompanyDriveFile: async () => {
+      throw new Error("não usado");
+    },
     ...overrides,
   };
 }

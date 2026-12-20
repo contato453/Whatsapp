@@ -143,6 +143,10 @@ function fakeAzevedoOs(): AzevedoOsClient {
     companyIds: async () => ({ ids: [], truncated: false }),
     requestLinkTypes: async () => [],
     companyWebUrl: () => null,
+    searchCompanyDrive: async () => ({ files: [], truncated: false, folderConfigured: false }),
+    downloadCompanyDriveFile: async () => {
+      throw new Error("não usado");
+    },
   };
 }
 
