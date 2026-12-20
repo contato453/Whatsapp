@@ -1099,6 +1099,63 @@ describe("AiRuntime — o agente só atende os departamentos marcados nele", () 
   });
 });
 
+describe("AiRuntime — PDF do Drive da empresa", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("manda o PDF depois da frase que o apresenta, como documento da IA", async () => {
+    const order: string[] = [];
+    const downloads: string[] = [];
+    const s = scenario({
+      azevedoOs: {
+        enabled: true,
+        async downloadCompanyDriveFile(companyId: string, fileId: string) {
+          downloads.push(`${companyId}:${fileId}`);
+          return { data: Buffer.from("%PDF-1.4"), mimeType: "application/pdf", filename: "Contrato Social.pdf", sendable: true };
+        },
+      } as unknown as AzevedoOsClient,
+      config: (config) => {
+        config.identity.sendGreeting = false;
+        config.canDo.capabilities.lookup_company = true;
+        config.canDo.capabilities.send_drive_pdf = true;
+      },
+      providerExtras: {
+        sendText: async (_i: string, _chat: string, text: string) => {
+          order.push(`text:${text}`);
+          return { externalMessageId: `wamid-text-${order.length}`, timestamp: new Date() };
+        },
+        sendMedia: async (_i: string, _chat: string, media: { filename?: string; type: string }) => {
+          order.push(`media:${media.type}:${media.filename}`);
+          return { externalMessageId: `wamid-media-${order.length}`, timestamp: new Date() };
+        },
+      },
+    });
+    const conversation = s.db.rows("conversation")[0] as Record<string, unknown>;
+    Object.assign(conversation, { externalSource: "azevedo-os", externalReference: "empresa-1" });
+    vi.stubGlobal(
+      "fetch",
+      mockFetch([
+        () => openAiResponse(null, [{ name: "send_company_drive_file", arguments: { fileId: "arquivoPdf0001" } }]),
+        () => openAiResponse("Segue o contrato social atualizado."),
+      ], []),
+    );
+    const message = inbound(s.db, s.conversationId, "Me manda o contrato social?");
+    await settle(s.runtime, s, message.id as string);
+
+    expect(downloads).toEqual(["empresa-1:arquivoPdf0001"]);
+    expect(order).toEqual(["text:Segue o contrato social atualizado.", "media:document:Contrato Social.pdf"]);
+    const doc = s.db.rows("message").find((m) => m.type === "document");
+    expect(doc?.direction).toBe("outbound");
+    expect(doc?.filename).toBe("Contrato Social.pdf");
+    expect((doc?.metadata as { origem?: string } | null)?.origem).toBe("ai");
+  });
+});
+
 describe("AiRuntime — grupo do cliente: quem escreveu, a hora e a empresa vinculada", () => {
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true });

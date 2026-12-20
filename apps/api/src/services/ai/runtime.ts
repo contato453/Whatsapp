@@ -1013,19 +1013,25 @@ export class AiRuntime {
       reply = null;
     }
 
+    // Os PDFs do Drive saem DEPOIS da frase que os apresenta, em todo caminho.
+    const sendFiles = () => this.sendPendingFiles(session, conversation, env, credentials, model);
+
     if (terminal?.kind === "transfer") {
       const message = reply?.trim() || config.handoff.transferMessage.trim();
       if (message) await this.sendAiText(session, conversation, message, credentials, config, model);
+      await sendFiles();
       await this.transferToHuman(session, conversation, config, terminal, state);
       return;
     }
     if (terminal?.kind === "finish") {
       if (reply?.trim()) await this.sendAiText(session, conversation, reply.trim(), credentials, config, model);
+      await sendFiles();
       await this.resolveByAi(session, conversation, terminal.summary, state);
       return;
     }
     if (terminal?.kind === "followup") {
       if (reply?.trim()) await this.sendAiText(session, conversation, reply.trim(), credentials, config, model);
+      await sendFiles();
       const followup = terminal.ruleName ? `follow-up automático "${terminal.ruleName}" iniciado` : "conversa aguardando o cliente (sem regra de follow-up aplicável)";
       await endAiSession(this.deps, {
         sessionId: session.id,
@@ -1040,9 +1046,10 @@ export class AiRuntime {
 
     if (reply?.trim()) {
       await this.sendAiText(session, conversation, reply.trim(), credentials, config, model);
-    } else {
+    } else if (!env.pendingFiles?.length) {
       logger.info({ event: "ai_turn_empty_reply", sessionId: session.id });
     }
+    await sendFiles();
     await emitAiSession(this.deps, organizationId, conversation.id);
 
     const after = await prisma.aiSession.findUnique({ where: { id: session.id }, select: { aiMessageCount: true, status: true } });
@@ -1398,6 +1405,92 @@ export class AiRuntime {
     // Mensagem da IA conta como mensagem da equipe para o Follow-up
     // Automático: reinicia a contagem da etapa em andamento, como faria a
     // do composer. Aviso, não requisito — nunca derruba o envio.
+    await this.followUp(() => handleOutboundMessage(this.deps, conversation.id), conversation.id);
+  }
+
+  /**
+   * Manda os PDFs do Drive que o modelo pediu neste turno. Mesmo caminho da
+   * mensagem de texto da IA (sessão relida, mensagem gravada, eventos, follow-up),
+   * só que como documento. Falha num arquivo vira log e nota de contexto para
+   * a equipe, sem derrubar o turno: o texto já saiu.
+   */
+  private async sendPendingFiles(
+    session: SessionRow,
+    conversation: Conversation,
+    env: ActionEnvironment,
+    credentials: ResolvedCredentials,
+    model?: string,
+  ): Promise<void> {
+    const files = env.pendingFiles ?? [];
+    env.pendingFiles = [];
+    if (files.length === 0) return;
+    const { prisma, provider, io, media } = this.deps;
+    for (const file of files) {
+      const fresh = await prisma.aiSession.findUnique({ where: { id: session.id }, select: { status: true } });
+      if (!fresh || fresh.status !== "active") {
+        this.deps.logger.info({ event: "ai_file_discarded", sessionId: session.id });
+        return;
+      }
+      try {
+        this.stopTyping(conversation);
+        const result = await provider.sendMedia(conversation.whatsappInstanceId, conversation.externalChatId, {
+          data: file.data,
+          mimeType: file.mimeType,
+          filename: file.filename,
+          type: "document",
+        });
+        const mediaUrl = await media.save(file.data, { instanceId: conversation.whatsappInstanceId, extension: "pdf" });
+        const metadata: AiMessageOriginMetadata = {
+          origem: AI_MESSAGE_ORIGIN,
+          aiAgentId: session.agentId,
+          aiAgentName: session.agent.name,
+          aiSessionId: session.id,
+          aiProvider: credentials.kind,
+          aiModel: model ?? credentials.defaultModel,
+        };
+        const message = await prisma.message.create({
+          data: {
+            organizationId: conversation.organizationId,
+            conversationId: conversation.id,
+            externalMessageId: result.externalMessageId,
+            direction: "outbound",
+            type: "document",
+            content: null,
+            mediaUrl,
+            mimeType: file.mimeType,
+            filename: file.filename,
+            senderName: session.agent.name,
+            timestamp: result.timestamp,
+            status: "sent",
+            metadata: metadata as unknown as Prisma.InputJsonValue,
+          },
+        });
+        await prisma.conversation.update({
+          where: { id: conversation.id },
+          data: { lastMessageAt: result.timestamp, lastMessagePreview: buildPreview({ type: "document", content: null }) },
+        });
+        const full = await prisma.conversation.findUnique({ where: { id: conversation.id }, include: conversationInclude });
+        if (full) {
+          const personName = await resolveConversationPersonName(prisma, conversation.organizationId, full);
+          const room = conversationAudience(conversation.organizationId, full);
+          io.to(room).emit(RealtimeEvents.MessageNew, {
+            conversation: serializeConversation(full, personName),
+            message: serializeMessage(message),
+          });
+          io.to(room).emit(RealtimeEvents.ConversationUpdated, serializeConversation(full, personName));
+        }
+        this.deps.audit.record({
+          organizationId: conversation.organizationId,
+          userId: null,
+          action: "message.media_sent.ai",
+          entityType: "Conversation",
+          entityId: conversation.id,
+          metadata: { sessionId: session.id, agentId: session.agentId, messageId: message.id, source: "company_drive" },
+        });
+      } catch (err) {
+        this.deps.logger.warn({ event: "ai_file_send_failed", sessionId: session.id, conversationId: conversation.id, error: String(err) });
+      }
+    }
     await this.followUp(() => handleOutboundMessage(this.deps, conversation.id), conversation.id);
   }
 

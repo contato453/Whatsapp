@@ -501,6 +501,59 @@ const rawRequestLinkTypesSchema = z.union([
   z.object({ types: z.array(z.unknown()) }),
 ]);
 
+/** Um arquivo achado na pasta do Drive da empresa (ver `searchCompanyDrive`). */
+export interface AzevedoOsDriveFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number | null;
+  modifiedAt: string | null;
+  /** Caminho da pasta dentro da pasta da empresa, para o agente dizer onde achou. */
+  folder: string;
+  /** Só PDF pode ser mandado no grupo (decisão do Lincoln, 20/12/2026). */
+  sendable: boolean;
+}
+
+export interface AzevedoOsDriveSearch {
+  files: AzevedoOsDriveFile[];
+  truncated: boolean;
+  /** Falso quando a empresa não tem pasta no Drive: nada a procurar, não é falha. */
+  folderConfigured: boolean;
+}
+
+export interface AzevedoOsDriveDownload {
+  data: Buffer;
+  mimeType: string;
+  filename: string;
+  sendable: boolean;
+}
+
+/**
+ * Ler a pasta do Drive desce várias pastas, uma chamada ao Google por pasta.
+ * O timeout das outras rotas (5 s) é para a Inbox não ficar pendurada; aqui
+ * quem espera é o agente, e meio minuto ainda é menos que a espera da
+ * resposta dele.
+ */
+export const AZEVEDO_OS_DRIVE_TIMEOUT_MS = 30_000;
+/** Mesmo teto do lado de lá: PDF de cliente maior que isto é engano. */
+export const AZEVEDO_OS_DRIVE_MAX_BYTES = 15 * 1024 * 1024;
+
+const rawDriveSearchSchema = z.object({
+  data: z.array(
+    z.object({
+      id: z.string().min(1),
+      name: z.string(),
+      mimeType: z.string(),
+      size: z.number().nullable().optional(),
+      modifiedAt: z.string().nullable().optional(),
+      folder: z.string().optional(),
+      sendable: z.boolean().optional(),
+    }),
+  ),
+  truncated: z.boolean().optional(),
+  folderConfigured: z.boolean().optional(),
+});
+
 export interface AzevedoOsClient {
   /** Falso quando falta URL ou token: a tela avisa em vez de tentar. */
   readonly enabled: boolean;
@@ -522,6 +575,14 @@ export interface AzevedoOsClient {
   requestLinkTypes(): Promise<AzevedoOsRequestLinkType[]>;
   /** Endereço da empresa no Azevedo-OS; `null` quando não configurado. */
   companyWebUrl(id: string): string | null;
+  /**
+   * Procura arquivos na pasta do Drive DA EMPRESA. O Portal resolve a pasta
+   * pelo id e deixa de fora a do Financeiro e a do certificado: daqui não sai
+   * pasta nenhuma, e quem chama passa sempre o id da empresa da conversa.
+   */
+  searchCompanyDrive(companyId: string, query: string): Promise<AzevedoOsDriveSearch>;
+  /** Baixa um arquivo da pasta da empresa. De outra empresa responde `not_found`. */
+  downloadCompanyDriveFile(companyId: string, fileId: string): Promise<AzevedoOsDriveDownload>;
 }
 
 export interface AzevedoOsClientOptions {
@@ -553,7 +614,7 @@ export function createAzevedoOsClient(options: AzevedoOsClientOptions): AzevedoO
     lastSuccessAt = new Date();
   }
 
-  async function call(path: string): Promise<unknown> {
+  async function fetchRaw(path: string, timeoutMs: number, accept: string): Promise<Response> {
     if (!enabled) throw new AzevedoOsError("disabled");
     let response: Response;
     try {
@@ -562,11 +623,11 @@ export function createAzevedoOsClient(options: AzevedoOsClientOptions): AzevedoO
           // O token só existe nesta linha. Nunca vai para log, para o banco
           // nem para qualquer resposta do AZVCHAT.
           Authorization: `Bearer ${token}`,
-          Accept: "application/json",
+          Accept: accept,
         },
         // Timeout curto e explícito: a Inbox não pode ficar pendurada
         // esperando um sistema externo que caiu.
-        signal: AbortSignal.timeout(options.timeoutMs),
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (err) {
       const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
@@ -582,7 +643,11 @@ export function createAzevedoOsClient(options: AzevedoOsClientOptions): AzevedoO
       if (response.status === 404) throw new AzevedoOsError("not_found");
       throw new AzevedoOsError("unavailable");
     }
+    return response;
+  }
 
+  async function call(path: string, timeoutMs = options.timeoutMs): Promise<unknown> {
+    const response = await fetchRaw(path, timeoutMs, "application/json");
     try {
       return await response.json();
     } catch {
@@ -690,6 +755,56 @@ export function createAzevedoOsClient(options: AzevedoOsClientOptions): AzevedoO
         vistos.add(tipo.type);
         return [tipo];
       });
+    },
+
+    async searchCompanyDrive(companyId, query) {
+      const params = new URLSearchParams({ q: query });
+      const payload = await call(
+        `/company-drive/${encodeURIComponent(companyId)}?${params.toString()}`,
+        AZEVEDO_OS_DRIVE_TIMEOUT_MS,
+      );
+      const parsed = rawDriveSearchSchema.safeParse(payload);
+      if (!parsed.success) {
+        logger.warn({ event: "azevedo_os_unexpected_payload", path: "/company-drive/:id" });
+        throw new AzevedoOsError("invalid_response");
+      }
+      markSuccess();
+      return {
+        files: parsed.data.data.map((f) => ({
+          id: f.id,
+          name: f.name,
+          mimeType: f.mimeType,
+          size: f.size ?? null,
+          modifiedAt: f.modifiedAt ?? null,
+          folder: f.folder ?? "",
+          sendable: f.sendable === true,
+        })),
+        truncated: parsed.data.truncated === true,
+        folderConfigured: parsed.data.folderConfigured !== false,
+      };
+    },
+
+    async downloadCompanyDriveFile(companyId, fileId) {
+      const response = await fetchRaw(
+        `/company-drive/${encodeURIComponent(companyId)}/${encodeURIComponent(fileId)}`,
+        AZEVEDO_OS_DRIVE_TIMEOUT_MS,
+        "*/*",
+      );
+      const data = Buffer.from(await response.arrayBuffer());
+      if (data.byteLength > AZEVEDO_OS_DRIVE_MAX_BYTES) throw new AzevedoOsError("invalid_response");
+      let filename = "documento";
+      try {
+        filename = decodeURIComponent(response.headers.get("X-File-Name") ?? "") || filename;
+      } catch {
+        /* nome torto: fica o genérico, o arquivo é o que importa */
+      }
+      markSuccess();
+      return {
+        data,
+        mimeType: (response.headers.get("Content-Type") ?? "application/octet-stream").split(";")[0]!.trim(),
+        filename,
+        sendable: response.headers.get("X-File-Sendable") === "true",
+      };
     },
 
     companyWebUrl(id) {

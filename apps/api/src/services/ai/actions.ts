@@ -15,7 +15,8 @@ import type { WhatsAppProvider } from "@azvchat/whatsapp";
 import { conversationAudience } from "../../realtime/socket.js";
 import type { Logger } from "pino";
 import type { Server } from "socket.io";
-import type { AzevedoOsClient } from "../azevedo-os-client.js";
+import { AzevedoOsError, type AzevedoOsClient } from "../azevedo-os-client.js";
+import { extractDocumentText } from "./knowledge-extract.js";
 import { getActiveExecution, reconcileConversation } from "../../lib/follow-up-engine.js";
 import { canApplyToConversation } from "../../lib/department-resource.js";
 import { retrieveKnowledge, type KnowledgeSourceInput } from "./knowledge.js";
@@ -70,7 +71,18 @@ export interface ActionEnvironment {
   };
   /** Já reagiu neste turno? O motor usa para não mandar texto por cima. */
   reacted?: boolean;
+  /**
+   * PDFs do Drive que o modelo pediu para mandar neste turno. Quem manda é o
+   * motor, DEPOIS do texto da resposta ("Segue o contrato social."), para o
+   * cliente ler a frase e receber o arquivo logo abaixo.
+   */
+  pendingFiles?: Array<{ data: Buffer; mimeType: string; filename: string }>;
 }
+
+/** Teto do texto de um arquivo do Drive que volta ao modelo. */
+export const DRIVE_TEXT_MAX_CHARS = 12_000;
+/** Teto de PDFs por turno: pedir mais que isso é engano do modelo. */
+export const DRIVE_FILES_PER_TURN = 3;
 
 export type TerminalAction =
   | { kind: "transfer"; reason: string; subject: string; need: string; summary: string }
@@ -107,6 +119,9 @@ const schemas = {
   schedule_followup: z.object({ reason: z.string().max(500).default("") }),
   search_knowledge_base: z.object({ query: z.string().min(1).max(500) }),
   lookup_company: z.object({}),
+  search_company_drive: z.object({ query: z.string().trim().min(2).max(80) }),
+  read_company_drive_file: z.object({ fileId: z.string().regex(/^[A-Za-z0-9_-]{10,200}$/) }),
+  send_company_drive_file: z.object({ fileId: z.string().regex(/^[A-Za-z0-9_-]{10,200}$/) }),
   transfer_to_human: z.object({
     reason: z.string().min(1).max(500),
     subject: z.string().max(300).default(""),
@@ -291,6 +306,68 @@ export async function executeTool(
       }
     }
 
+    case "search_company_drive":
+    case "read_company_drive_file":
+    case "send_company_drive_file": {
+      if (!env.azevedoOsEnabled) return blocked(name, "a integração com o Azevedo-OS não está disponível.");
+      if (conversation.externalSource !== "azevedo-os" || !conversation.externalReference) {
+        return blocked(name, "esta conversa não está vinculada a uma empresa.");
+      }
+      // A empresa é a da CONVERSA, nunca um argumento do modelo: é assim que
+      // um cliente não chega à pasta de outro, por mais que peça.
+      const companyId = conversation.externalReference;
+      try {
+        if (name === "search_company_drive") {
+          const { query } = args as { query: string };
+          const found = await deps.azevedoOs.searchCompanyDrive(companyId, query);
+          stamp(env.state, name);
+          if (!found.folderConfigured) return done(name, "A empresa não tem pasta no Drive cadastrada no Portal.");
+          if (found.files.length === 0) return done(name, `Nenhum arquivo com "${query}" no nome na pasta da empresa.`);
+          const lines = found.files.map(
+            (f) =>
+              `- ${f.name} (id: ${f.id}${f.folder ? `; pasta: ${f.folder}` : ""}${f.modifiedAt ? `; alterado em ${f.modifiedAt.slice(0, 10)}` : ""}${f.sendable ? "; PDF, pode ser enviado" : ""})`,
+          );
+          if (found.truncated) lines.push("(há mais resultados; refine a busca se não achou o certo)");
+          return done(name, lines.join("\n"));
+        }
+
+        const { fileId } = args as { fileId: string };
+        if (name === "send_company_drive_file") {
+          const pending = env.pendingFiles ?? [];
+          if (pending.length >= DRIVE_FILES_PER_TURN) return blocked(name, "já há arquivos demais para enviar neste turno.");
+          const file = await deps.azevedoOs.downloadCompanyDriveFile(companyId, fileId);
+          if (!file.sendable || file.mimeType !== "application/pdf") {
+            return blocked(name, "só arquivo em PDF pode ser enviado no grupo.");
+          }
+          stamp(env.state, name);
+          if (live) {
+            pending.push({ data: file.data, mimeType: "application/pdf", filename: file.filename });
+            env.pendingFiles = pending;
+          }
+          return done(
+            name,
+            `O arquivo "${file.filename}" será enviado logo depois da sua resposta. Escreva uma frase curta apresentando o documento; não cole o conteúdo.`,
+          );
+        }
+
+        const file = await deps.azevedoOs.downloadCompanyDriveFile(companyId, fileId);
+        const extracted = await readDriveText(file.data, file.filename, file.mimeType);
+        stamp(env.state, name);
+        if (!extracted) return done(name, `Não consegui ler o texto de "${file.filename}" (pode ser um documento digitalizado).`);
+        const cut = extracted.length > DRIVE_TEXT_MAX_CHARS;
+        return done(
+          name,
+          `Conteúdo de "${file.filename}"${cut ? " (trecho inicial)" : ""}:\n${cut ? extracted.slice(0, DRIVE_TEXT_MAX_CHARS) : extracted}`,
+        );
+      } catch (err) {
+        if (err instanceof AzevedoOsError && err.failure === "not_found") {
+          return blocked(name, "esse arquivo não está na pasta desta empresa.");
+        }
+        deps.logger.warn({ event: "ai_company_drive_failed", tool: name, conversationId: conversation.id, error: String(err) });
+        return blocked(name, "o Drive da empresa não respondeu agora.");
+      }
+    }
+
     case "transfer_to_human": {
       const { reason, subject, need, summary } = args as { reason: string; subject: string; need: string; summary: string };
       env.state.subject = subject || env.state.subject;
@@ -376,4 +453,29 @@ export async function loadApplicableTags(
   return tags
     .filter((tag) => canApplyToConversation(tag, departmentId))
     .map((tag) => ({ id: tag.id, name: tag.name }));
+}
+
+/**
+ * O texto de um arquivo do Drive. Documento do Google já chega exportado em
+ * texto ou CSV; PDF e Word passam pelo mesmo extrator da base de conhecimento.
+ * Devolve `null` quando não sai texto (PDF digitalizado, formato que não lemos).
+ */
+async function readDriveText(data: Buffer, filename: string, mimeType: string): Promise<string | null> {
+  if (mimeType.startsWith("text/")) {
+    const text = data.toString("utf8").trim();
+    return text || null;
+  }
+  const lower = filename.toLowerCase();
+  const name =
+    mimeType === "application/pdf" && !lower.endsWith(".pdf")
+      ? `${filename}.pdf`
+      : mimeType.includes("wordprocessingml") && !lower.endsWith(".docx")
+        ? `${filename}.docx`
+        : filename;
+  try {
+    const result = await extractDocumentText(data, name);
+    return result.content.trim() || null;
+  } catch {
+    return null;
+  }
 }
