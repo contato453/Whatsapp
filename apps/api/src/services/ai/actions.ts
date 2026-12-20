@@ -1,4 +1,5 @@
 import type { PrismaClient } from "@azvchat/database";
+import { companyFactLines } from "./company-facts.js";
 import { z } from "zod";
 import {
   AI_SETTABLE_STATUSES,
@@ -259,16 +260,9 @@ export async function executeTool(
       try {
         const company = await deps.azevedoOs.getCompany(conversation.externalReference);
         stamp(env.state, name);
-        // Só cadastro. Nada financeiro atravessa (ver CLAUDE.md §15).
-        const lines = [
-          company.legalName ? `Razão social: ${company.legalName}` : null,
-          company.tradeName ? `Nome fantasia: ${company.tradeName}` : null,
-          company.cnpj ? `CNPJ: ${company.cnpj}` : null,
-          company.companyNumber ? `Número da empresa: ${company.companyNumber}` : null,
-          company.statusLabel ?? company.status ? `Situação: ${company.statusLabel ?? company.status}` : null,
-          company.taxRegime ? `Regime tributário: ${company.taxRegime}` : null,
-          company.payrollInfo ? `Folha de pagamento: ${company.payrollInfo}` : null,
-        ].filter((line): line is string => line != null);
+        // Tudo o que o Azevedo-OS manda da empresa vinculada, e só dela (o id
+        // vem da conversa, nunca do modelo). Nada financeiro atravessa (§15).
+        const lines = companyFactLines(company).map(([label, value]) => `${label}: ${value}`);
         return done(name, lines.length ? lines.join("\n") : "Empresa vinculada sem dados de cadastro preenchidos.");
       } catch (err) {
         deps.logger.warn({ event: "ai_lookup_company_failed", conversationId: conversation.id, error: String(err) });

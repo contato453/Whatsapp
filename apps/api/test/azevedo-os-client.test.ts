@@ -3,6 +3,7 @@ import type { Logger } from "pino";
 import {
   AzevedoOsError,
   createAzevedoOsClient,
+  normalizeCompany,
   withAdminDetails,
   type AzevedoOsClientOptions,
 } from "../src/services/azevedo-os-client.js";
@@ -411,5 +412,37 @@ describe("client do Azevedo-OS — links de solicitação", () => {
   it("catálogo em formato inesperado vira falha da integração, nunca exceção crua", async () => {
     const client = build((async () => jsonResponse({ algo: 1 })) as unknown as typeof fetch);
     await expect(client.requestLinkTypes()).rejects.toBeInstanceOf(AzevedoOsError);
+  });
+});
+
+describe("client do Azevedo-OS — cadastro estendido para a IA", () => {
+  it("lê sócios, endereço e empresas do grupo, e ignora qualquer campo financeiro", () => {
+    const company = normalizeCompany({
+      id: "e1",
+      legalName: "Empresa X",
+      details: {
+        endereco: "Rua A, 10",
+        cep: "24230-062",
+        cnaesSecundarios: ["6911-7/01", "6920-6/01"],
+        socios: [{ nome: "Maria", cargo: "Sócia", percentual: 50, responsavel_legal: true }, { nome: "" }],
+        groupCompanies: [{ legalName: "Empresa Y", cnpj: "11.111.111/0001-11" }],
+        honorario: 1200,
+        valorMensal: 1200,
+        faturamento: 900000,
+        inadimplencia: true,
+      },
+    });
+    expect(company.details?.address).toBe("Rua A, 10");
+    expect(company.details?.zipCode).toBe("24230-062");
+    expect(company.details?.secondaryActivities).toBe("6911-7/01; 6920-6/01");
+    expect(company.details?.partners).toEqual([
+      { name: "Maria", role: "Sócia", document: null, share: "50%", legalRepresentative: true },
+    ]);
+    expect(company.details?.groupCompanies[0]?.legalName).toBe("Empresa Y");
+    expect(JSON.stringify(company)).not.toMatch(/1200|900000|honor|faturamento|inadimpl/i);
+  });
+
+  it("sem cadastro estendido, `details` fica ausente em vez de vazio", () => {
+    expect(normalizeCompany({ id: "e2", legalName: "Empresa Z" }).details).toBeUndefined();
   });
 });

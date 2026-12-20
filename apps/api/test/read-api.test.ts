@@ -82,6 +82,34 @@ function buildApp(opts: { active?: boolean } = {}): FastifyInstance {
       findFirst: async ({ where }: { where: { id: string; organizationId: string } }) =>
         where.id === CONV_ID && where.organizationId === ORG ? { id: CONV_ID, type: "group" } : null,
     },
+    aiCreditEntry: {
+      ...writeGuard("aiCreditEntry"),
+      findMany: async ({ where }: { where: { organizationId: string } }) =>
+        where.organizationId === ORG
+          ? [
+              {
+                id: "ce-1",
+                kind: "balance",
+                amountCents: 1000,
+                effectiveAt: new Date("2026-12-01T00:00:00Z"),
+                createdAt: new Date("2026-12-01T00:00:00Z"),
+                note: null,
+                createdBy: { id: USER_ID, name: "Lincoln" },
+              },
+            ]
+          : [],
+    },
+    aiSettings: {
+      ...writeGuard("aiSettings"),
+      findUnique: async () => ({ lowBalanceAlertCents: 100 }),
+    },
+    aiUsageLog: {
+      ...writeGuard("aiUsageLog"),
+      findFirst: async () => null,
+      groupBy: async () => [{ kind: "chat", _count: { _all: 3 }, _sum: { costMicros: 9_500_000 } }],
+      aggregate: async () => ({ _count: { _all: 0 }, _sum: { costMicros: 0 } }),
+      count: async () => 0,
+    },
     message: {
       ...writeGuard("message"),
       groupBy: async () => [{ conversationId: CONV_ID, _count: { _all: 7 } }],
@@ -238,6 +266,26 @@ describe("API de leitura: conteúdo", () => {
     expect(m2.transcription).toEqual({ status: "ok", text: "Bom dia, já te mando" });
     expect(m3).toMatchObject({ deleted: true, content: null });
     expect(m4.author).toMatchObject({ kind: "sistema", origin: "automation" });
+  });
+
+  it("devolve o saldo estimado da IA sem os lançamentos e sem escrever nada", async () => {
+    const app = buildApp();
+    const res = await app.inject({ method: "GET", url: "/integrations/read/ai-balance", headers: auth });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    // US$ 10,00 informados menos US$ 9,50 de consumo.
+    expect(body.balanceUsd).toBe(0.5);
+    expect(body.estimated).toBe(true);
+    expect(body.low).toBe(true);
+    expect(body).not.toHaveProperty("entries");
+    expect(JSON.stringify(body)).not.toContain("Lincoln");
+    expect(recorded.audits.at(-1)?.metadata?.route).toBe("ai-balance");
+  });
+
+  it("o saldo também exige a chave", async () => {
+    const app = buildApp();
+    const res = await app.inject({ method: "GET", url: "/integrations/read/ai-balance" });
+    expect(res.statusCode).toBe(401);
   });
 
   it("conversa de outra organização responde 404", async () => {

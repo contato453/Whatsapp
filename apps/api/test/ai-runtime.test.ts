@@ -6,11 +6,12 @@ import {
   defaultAiAgentConfig,
   readAiAttachmentInsight,
   RealtimeEvents,
+  type AzevedoOsCompany,
 } from "@azvchat/shared";
 import { createSecretCipher } from "../src/lib/ai-secrets.js";
 import { AiRuntime } from "../src/services/ai/runtime.js";
 import { interruptAiSessionForHuman } from "../src/services/ai/session.js";
-import type { AzevedoOsClient } from "../src/services/azevedo-os-client.js";
+import { normalizeCompany, type AzevedoOsClient } from "../src/services/azevedo-os-client.js";
 import type { AuditService } from "../src/modules/audit/service.js";
 import { MemoryPrisma } from "./helpers/memory-prisma.js";
 
@@ -90,7 +91,14 @@ function mockFetch(queue: Array<() => unknown>, calls: Array<{ url: string; body
   });
 }
 
-function scenario(options: { config?: (config: ReturnType<typeof defaultAiAgentConfig>) => void; budgetCents?: number; spentMicros?: number } = {}): Scenario {
+function scenario(
+  options: {
+    config?: (config: ReturnType<typeof defaultAiAgentConfig>) => void;
+    budgetCents?: number;
+    spentMicros?: number;
+    azevedoOs?: AzevedoOsClient;
+  } = {},
+): Scenario {
   const db = new MemoryPrisma();
   db.seed("organization", { id: ORG, name: "Azevedo" });
   db.seed("user", { id: "user-1", organizationId: ORG, name: "Ana", role: "agent", status: "active" });
@@ -198,7 +206,7 @@ function scenario(options: { config?: (config: ReturnType<typeof defaultAiAgentC
     logger: pino({ level: "silent" }),
     provider,
     audit,
-    azevedoOs: { enabled: false } as AzevedoOsClient,
+    azevedoOs: options.azevedoOs ?? ({ enabled: false } as AzevedoOsClient),
     cipher: CIPHER,
     media,
   });
@@ -1085,5 +1093,123 @@ describe("AiRuntime — o agente só atende os departamentos marcados nele", () 
     const stopped = await s.runtime.stopSessionsOutsideDepartments({ organizationId: ORG, agentId: s.agentId });
     expect(stopped).toBe(0);
     expect(s.db.rows("aiSession")[0]?.status).toBe("active");
+  });
+});
+
+describe("AiRuntime — grupo do cliente: quem escreveu, a hora e a empresa vinculada", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const COMPANY_ID = "9b2c6d1e-1111-4111-8111-111111111111";
+
+  function groupScenario(getCompany: (id: string) => Promise<AzevedoOsCompany>) {
+    const s = scenario({
+      azevedoOs: { enabled: true, getCompany } as unknown as AzevedoOsClient,
+      config: (config) => {
+        config.canDo.capabilities.lookup_company = true;
+      },
+    });
+    const conversation = s.db.rows("conversation")[0] as Record<string, unknown>;
+    Object.assign(conversation, {
+      type: "group",
+      externalChatId: "120363@g.us",
+      title: "Grupo teste de Lincoln",
+      externalSource: "azevedo-os",
+      externalReference: COMPANY_ID,
+    });
+    const group = s.db.seed("whatsAppGroup", {
+      organizationId: ORG,
+      whatsappInstanceId: INSTANCE,
+      externalId: "120363@g.us",
+      name: "Grupo teste de Lincoln",
+      conversationId: s.conversationId,
+    });
+    s.db.seed("groupParticipant", {
+      groupId: group.id,
+      externalContactId: "5521976463249@s.whatsapp.net",
+      phoneNumber: "5521976463249",
+      name: "Lincoln Azevedo",
+      customName: null,
+    });
+    return s;
+  }
+
+  function groupInbound(s: Scenario, content: string, senderExternalId: string, senderName: string | null) {
+    const message = inbound(s.db, s.conversationId, content) as Record<string, unknown>;
+    Object.assign(message, { senderExternalId, senderName });
+    return message;
+  }
+
+  it("marca cada fala com o nome de quem escreveu e nunca usa o nome do grupo como cliente", async () => {
+    const s = groupScenario(async () => {
+      throw new Error("sem empresa neste teste");
+    });
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Olá, Lincoln!")], calls));
+
+    const message = groupInbound(s, "Qual o CNPJ da minha empresa?", "5521976463249@s.whatsapp.net", "Lincoln");
+    await settle(s.runtime, s, message.id as string);
+
+    const chat = calls.find((call) => call.url.endsWith("/chat/completions"));
+    const messages = (chat?.body.messages ?? []) as Array<{ role: string; content: string }>;
+    const system = messages[0]?.content ?? "";
+    expect(messages.at(-1)?.content).toBe("[Lincoln Azevedo] Qual o CNPJ da minha empresa?");
+    expect(system).toContain("Quem escreveu por último no grupo: Lincoln Azevedo");
+    expect(system).not.toContain("Nome do cliente (cadastro): Grupo teste de Lincoln");
+    expect(system).not.toMatch(/primeiro nome \(Grupo\)/);
+    // A hora vai junto da data, no fuso do escritório.
+    expect(system).toMatch(/Agora é .+\d{2}:\d{2}/);
+    expect(system).toContain("fuso America/Sao_Paulo");
+  });
+
+  it("põe no prompt o cadastro da empresa vinculada, e só dela, sem nada financeiro", async () => {
+    const asked: string[] = [];
+    const s = groupScenario(async (id) => {
+      asked.push(id);
+      return normalizeCompany({
+        id,
+        legalName: "EMPRESARIO DE PROPOSITO CONSULTORIA LTDA",
+        cnpj: "37.498.865/0001-30",
+        taxRegime: "Simples",
+        contacts: [{ name: "Lincoln", type: "Sócio", phone: "21976463249" }],
+        details: {
+          address: "Rua Ator Paulo Gustavo, 26",
+          partners: [{ name: "Lincoln Azevedo", cargo: "Sócio administrador", percentual: 100 }],
+          // Campos que o contrato não lê de propósito: nunca chegam à IA.
+          honorario: 990,
+          faturamento: 500000,
+          inadimplencia: true,
+        },
+      });
+    });
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("O CNPJ é 37.498.865/0001-30.")], calls));
+
+    const message = groupInbound(s, "Qual o CNPJ?", "5521976463249@s.whatsapp.net", "Lincoln");
+    await settle(s.runtime, s, message.id as string);
+
+    expect(asked).toEqual([COMPANY_ID]);
+    const chat = calls.find((call) => call.url.endsWith("/chat/completions"));
+    const system = ((chat?.body.messages ?? []) as Array<{ content: string }>)[0]?.content ?? "";
+    expect(system).toContain("CNPJ: 37.498.865/0001-30");
+    expect(system).toContain("Endereço: Rua Ator Paulo Gustavo, 26");
+    expect(system).toContain("Sócio: Lincoln Azevedo (Sócio administrador, participação 100%)");
+    expect(system).not.toMatch(/990|500000|honor|faturamento|inadimpl/i);
+  });
+
+  it("Azevedo-OS fora do ar não derruba o turno", async () => {
+    const s = groupScenario(async () => {
+      throw new Error("timeout");
+    });
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Vou verificar com a equipe.")], calls));
+    const message = groupInbound(s, "Oi", "5521976463249@s.whatsapp.net", null);
+    await settle(s.runtime, s, message.id as string);
+    expect(s.sent.map((entry) => entry.text)).toContain("Vou verificar com a equipe.");
   });
 });

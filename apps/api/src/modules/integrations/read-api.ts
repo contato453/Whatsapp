@@ -6,6 +6,7 @@ import { readAiAttachmentInsightOf, readQuotedSnapshot } from "@azvchat/shared";
 import { NotFoundError, UnauthorizedError } from "../../lib/errors.js";
 import { resolveConversationPersonNames } from "../../lib/person-profile.js";
 import type { AppDeps } from "../../types.js";
+import { loadAiBalance } from "../../services/ai/balance.js";
 
 /**
  * API de LEITURA por chave de máquina (`ReadApiKey`).
@@ -160,6 +161,32 @@ export function registerReadApiRoutes(app: FastifyInstance, deps: AppDeps): void
     });
     recordAccess(deps, request, "users", { returned: users.length });
     return { users };
+  });
+
+  // Saldo ESTIMADO do crédito da IA, para uma verificação automática avisar
+  // quando ele chegar perto do fim (o escritório quer aviso em US$ 1). É a
+  // mesma conta da aba Visão geral (`loadAiBalance`), sem os lançamentos: eles
+  // trazem o nome de quem lançou, e para o aviso só o número importa. Nada
+  // aqui escreve, e o saldo continua sendo estimativa (ver CLAUDE.md §20).
+  app.get("/integrations/read/ai-balance", routeOptions, async (request) => {
+    const key = request.readApiKey!;
+    const balance = await loadAiBalance(deps.prisma, key.organizationId);
+    const usd = (micros: number | null) => (micros == null ? null : Math.round(micros / 10_000) / 100);
+    recordAccess(deps, request, "ai-balance", {});
+    return {
+      configured: balance.configured,
+      estimated: true,
+      since: balance.since,
+      balanceUsd: usd(balance.balanceMicros),
+      creditedUsd: usd(balance.creditedMicros),
+      spentUsd: usd(balance.spentMicros),
+      dailyAverageUsd: usd(balance.dailyAverageMicros),
+      estimatedDaysLeft: balance.estimatedDaysLeft,
+      unpricedRequests: balance.unpricedRequests,
+      lowBalanceAlertUsd: balance.lowBalanceAlertCents == null ? null : balance.lowBalanceAlertCents / 100,
+      low: balance.low,
+      lastQuotaErrorAt: balance.lastQuotaErrorAt,
+    };
   });
 
   app.get("/integrations/read/conversations", routeOptions, async (request) => {
