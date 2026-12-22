@@ -22,6 +22,7 @@ import { canApplyToConversation } from "../../lib/department-resource.js";
 import { retrieveKnowledge, type KnowledgeSourceInput } from "./knowledge.js";
 import type { AiToolCall } from "./provider.js";
 import type { AiSessionState } from "./session.js";
+import { buildSupervisionNotice, sendSupervisionNotice } from "./supervision-notice.js";
 
 /**
  * EXECUÇÃO das ferramentas que o modelo pede. O modelo SOLICITA; quem decide
@@ -69,6 +70,16 @@ export interface ActionEnvironment {
     externalChatId: string;
     assignedUserId: string | null;
   };
+  /**
+   * O grupo da supervisão que recebe a solicitação passada (`forward_request`)
+   * e o que vai no aviso. Ausente sem grupo configurado e no testador.
+   */
+  supervision?: {
+    targetConversationId: string;
+    conversationTitle: string;
+    instanceName: string | null;
+    link: string | null;
+  } | null;
   /** Já reagiu neste turno? O motor usa para não mandar texto por cima. */
   reacted?: boolean;
   /**
@@ -127,6 +138,11 @@ const schemas = {
     subject: z.string().max(300).default(""),
     need: z.string().max(1000).default(""),
     summary: z.string().max(4000).default(""),
+  }),
+  forward_request: z.object({
+    request: z.string().trim().min(3).max(1000),
+    details: z.string().max(2000).default(""),
+    requester: z.string().max(120).default(""),
   }),
   finish_conversation: z.object({ summary: z.string().max(2000).default("") }),
   react_to_message: z.object({ emoji: z.enum(AI_REACTION_EMOJIS) }),
@@ -232,6 +248,51 @@ export async function executeTool(
       }
       stamp(env.state, name);
       return done(name, "Nota interna registrada (o cliente não a vê).");
+    }
+
+    case "forward_request": {
+      // Passa o pedido à supervisão SEM encerrar a IA: nota interna na conversa
+      // do cliente (o registro) e o resumo no grupo da supervisão (o aviso).
+      const { request, details, requester } = args as { request: string; details: string; requester: string };
+      const supervision = env.supervision;
+      if (!supervision?.targetConversationId) {
+        return blocked(name, "não há grupo da supervisão configurado neste agente. Use transfer_to_human.");
+      }
+      let notice: "sent" | "no_target" | "failed" | "simulated" = "simulated";
+      if (live) {
+        const noteLines = [`[${env.agent.name}] SOLICITAÇÃO: ${request.trim()}`];
+        if (requester.trim()) noteLines.push(`Quem pediu: ${requester.trim()}`);
+        if (details.trim()) noteLines.push(`Detalhes: ${details.trim()}`);
+        await prisma.internalNote.create({
+          data: { organizationId: conversation.organizationId, conversationId: conversation.id, userId: null, content: noteLines.join("\n") },
+        });
+        notice = await sendSupervisionNotice(
+          { prisma, io: deps.io, logger: deps.logger, provider: deps.provider },
+          {
+            organizationId: conversation.organizationId,
+            targetConversationId: supervision.targetConversationId,
+            agentId: env.agent.id,
+            agentName: env.agent.name,
+            text: buildSupervisionNotice({
+              kind: "request",
+              agentName: env.agent.name,
+              conversationTitle: supervision.conversationTitle,
+              instanceName: supervision.instanceName,
+              requester: requester || null,
+              request,
+              details: details || null,
+              link: supervision.link,
+            }),
+          },
+        );
+      }
+      stamp(env.state, name);
+      return done(
+        name,
+        notice === "sent" || notice === "simulated"
+          ? "Solicitação registrada e enviada à supervisão. Confirme ao cliente, com naturalidade e sem protocolo, que a equipe vai cuidar e retorna por aqui. Continue atendendo as outras dúvidas normalmente; não transfira por causa deste pedido."
+          : "Solicitação registrada na nota interna, mas o aviso ao grupo da supervisão não saiu. Confirme ao cliente que a equipe vai verificar e retorna por aqui, e continue atendendo.",
+      );
     }
 
     case "set_conversation_status": {

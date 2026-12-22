@@ -79,6 +79,7 @@ export const aiAgentConfigSchema: z.ZodType<AiAgentConfig> = z.object({
     departmentId: z.string().uuid().nullable(),
     assigneeMode: z.enum(AI_ASSIGNEE_MODES),
     assigneeUserId: z.string().uuid().nullable(),
+    notifyConversationId: z.string().uuid().nullable(),
     transferMessage: z.string().max(1000),
     fallbackMessage: z.string().max(1000),
   }),

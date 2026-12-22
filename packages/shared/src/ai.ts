@@ -489,6 +489,7 @@ export const AI_TOOL_NAMES = [
   "search_knowledge_base",
   "lookup_company",
   "transfer_to_human",
+  "forward_request",
   "finish_conversation",
   "react_to_message",
   "search_company_drive",
@@ -517,6 +518,7 @@ export const AI_TOOL_LABELS: Record<AiToolName, string> = {
   search_knowledge_base: "Consultar base de conhecimento",
   lookup_company: "Consultar empresa (Azevedo-OS)",
   transfer_to_human: "Transferir para humano",
+  forward_request: "Passar solicitação à supervisão",
   finish_conversation: "Finalizar atendimento",
   react_to_message: "Reagir à mensagem do cliente",
   search_company_drive: "Procurar na pasta do Drive da empresa",
@@ -557,6 +559,7 @@ export const AI_CAPABILITY_KEYS = [
   "search_knowledge",
   "lookup_company",
   "transfer",
+  "forward_requests",
   "finish",
   "react",
   "search_drive",
@@ -678,6 +681,19 @@ export const AI_CAPABILITIES: readonly AiCapabilityDefinition[] = [
     description: "Passa a conversa para um atendente humano, com resumo.",
     tool: "transfer_to_human",
     default: true,
+  },
+  // Pedido do Lincoln (22/12/2026): "quando o cliente fizer uma solicitação e
+  // a gente tem que cumprir alguma tarefa interna aqui [...] ele deveria fazer
+  // um resumo e passar para o superior o que aquele cliente de fato está
+  // buscando ou quer". Diferente de transferir: o grupo do cliente é fixo, e a
+  // IA segue respondendo as outras dúvidas depois de passar o pedido.
+  {
+    key: "forward_requests",
+    label: "Passar solicitações à supervisão",
+    description:
+      "Quando o cliente pede algo que depende de tarefa da equipe, a IA resume o pedido, manda o resumo no grupo da supervisão e segue atendendo. Precisa do grupo escolhido em Transferência.",
+    tool: "forward_request",
+    default: false,
   },
   {
     key: "finish",
@@ -851,6 +867,12 @@ export interface AiAgentConfig {
     departmentId: string | null;
     assigneeMode: AiAssigneeMode;
     assigneeUserId: string | null;
+    /**
+     * Conversa de GRUPO da equipe que recebe, pelo WhatsApp, o resumo de cada
+     * solicitação passada e de cada transferência (pode ser de outro número).
+     * Nulo = ninguém é avisado fora da nota interna.
+     */
+    notifyConversationId: string | null;
     /** Mensagem ao cliente quando a IA transfere por decisão própria. */
     transferMessage: string;
     /** Mensagem ao cliente quando a IA para por erro, limite ou orçamento. */
@@ -997,6 +1019,7 @@ export function defaultAiAgentConfig(): AiAgentConfig {
       departmentId: null,
       assigneeMode: "rules",
       assigneeUserId: null,
+      notifyConversationId: null,
       transferMessage: AI_DEFAULT_TRANSFER_MESSAGE,
       fallbackMessage: AI_DEFAULT_FALLBACK_MESSAGE,
     },

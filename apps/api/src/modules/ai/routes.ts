@@ -24,6 +24,7 @@ import {
 import {
   accessibleDepartmentIds,
   automationConfigScope,
+  conversationScope,
   canSeeAutomationConfig,
   canWriteAutomationConfig,
   departmentResourceScope,
@@ -780,6 +781,16 @@ export async function aiRoutes(app: FastifyInstance, deps: AppDeps): Promise<voi
       const user = await prisma.user.findFirst({ where: { id: config.handoff.assigneeUserId, organizationId, status: "active" }, select: { id: true } });
       if (!user) throw new AppError("Responsável de transferência inválido", 400, "invalid_assignee");
     }
+    // O grupo da supervisão recebe resumo de cliente pelo WhatsApp: precisa
+    // ser um GRUPO desta organização, nunca uma conversa individual (que
+    // poderia ser a de outro cliente).
+    if (config.handoff.notifyConversationId) {
+      const group = await prisma.conversation.findFirst({
+        where: { id: config.handoff.notifyConversationId, organizationId, type: "group" },
+        select: { id: true },
+      });
+      if (!group) throw new AppError("Grupo da supervisão inválido", 400, "invalid_supervision_group");
+    }
   }
 
   async function validateKnowledge(organizationId: string, ids: string[]): Promise<string[]> {
@@ -1265,7 +1276,23 @@ export async function aiRoutes(app: FastifyInstance, deps: AppDeps): Promise<voi
       where: { organizationId: request.user.organizationId, status: "active" },
       orderBy: { name: "asc" },
     });
-    return { users: users.map(serializeUserDirectory) };
+    // Grupos que podem receber o aviso à supervisão: só os que quem configura
+    // enxerga, pela régua de sempre, e não arquivados.
+    const access = await loadConversationAccess(prisma, request.user);
+    const groups = await prisma.conversation.findMany({
+      where: { AND: [conversationScope(access), { type: "group", archivedAt: null }] },
+      orderBy: { lastMessageAt: { sort: "desc", nulls: "last" } },
+      take: 500,
+      select: { id: true, title: true, customTitle: true, instance: { select: { name: true } } },
+    });
+    return {
+      users: users.map(serializeUserDirectory),
+      supervisionGroups: groups.map((group) => ({
+        id: group.id,
+        title: group.customTitle ?? group.title,
+        instanceName: group.instance?.name ?? null,
+      })),
+    };
   });
 
   // =========================================================================

@@ -175,6 +175,21 @@ export function buildSystemPrompt(config: AiAgentConfig, context: PromptContext)
   ].filter(Boolean);
   parts.push(section("Transfira para um atendente humano quando", handoffLines.join("\n")));
 
+  // 2b. Solicitação passada à supervisão, sem sair da conversa.
+  if (config.canDo.capabilities.forward_requests && config.handoff.notifyConversationId) {
+    parts.push(
+      section(
+        "Solicitações que dependem da equipe",
+        bulletList([
+          "Quando o cliente pedir algo que exige uma tarefa da equipe (admissão, demissão, férias, nota fiscal, alteração, emissão de documento, retorno sobre um caso), chame forward_request com o resumo do que ele de fato quer e os detalhes que a equipe vai precisar.",
+          "Antes de passar, pergunte só o que faltar para a equipe agir (nome do colaborador, data, competência). Não peça o que já está na conversa.",
+          "Depois, confirme ao cliente que a equipe vai cuidar e retorna por aqui. Sem protocolo e sem prometer prazo.",
+          "Passar a solicitação não é transferir: continue respondendo as outras dúvidas. Transfira só nos casos da seção de transferência.",
+        ]),
+      ),
+    );
+  }
+
   // 3. Comunicação.
   const communication = config.communication;
   const commLines = [

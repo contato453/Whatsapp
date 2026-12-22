@@ -616,7 +616,8 @@ export const aiApi = {
     api.get<{ versions: AiAgentVersionDto[] }>(`/ai/agents/${id}/versions`).then((data) => data.versions),
   testAgent: (id: string, input: AiTestRequestDto) =>
     api.post<{ result: AiTestResultDto }>(`/ai/agents/${id}/test`, input).then((data) => data.result),
-  options: () => api.get<{ users: UserDirectoryDto[] }>("/ai/options"),
+  options: () =>
+    api.get<{ users: UserDirectoryDto[]; supervisionGroups: Array<{ id: string; title: string; instanceName: string | null }> }>("/ai/options"),
 
   knowledge: () => api.get<{ sources: AiKnowledgeSourceDto[] }>("/ai/knowledge").then((data) => data.sources),
   createKnowledge: (input: AiKnowledgeInput) =>
