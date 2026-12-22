@@ -462,6 +462,19 @@ export const PERMISSION_ACTIONS = [
     defaults: { agent: false, supervisor: true },
   },
   {
+    // Nasceu separada de `ai.agent.manage` para o escritório poder pôr um
+    // funcionário treinando a IA sem entregar junto o que decide ONDE e COMO
+    // ela atende: objetivo e limites do agente, automações e departamentos.
+    // Ela abre só a base de conhecimento (criar, editar, escolher quais
+    // agentes usam cada fonte) e o "Corrigir resposta" dentro da conversa.
+    key: "ai.knowledge.manage",
+    label: "Treinar a IA: base de conhecimento e correção de respostas",
+    description:
+      "Edita a base de conhecimento e corrige, dentro da conversa, uma resposta que a IA mandou (a correção vira pergunta e resposta na base do agente). Não abre os agentes, as automações nem a chave da OpenAI.",
+    area: "ia",
+    defaults: { agent: false, supervisor: true },
+  },
+  {
     key: "ai.view_usage",
     label: "Ver consumo, indicadores e logs de IA",
     description:

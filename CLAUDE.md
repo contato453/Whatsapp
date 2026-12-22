@@ -657,6 +657,10 @@ GET    /ai/agents (manage|view_usage)  GET|POST /ai/agents  PATCH|DELETE /ai/age
 POST   /ai/agents/:id/status  POST /ai/agents/:id/duplicate  GET /ai/agents/:id/versions
 POST   /ai/agents/:id/test   (testador: nada sai pelo WhatsApp; consumo entra como `test`)
 GET|POST /ai/knowledge  PATCH|DELETE /ai/knowledge/:id     GET /ai/options
+       (a base aceita `ai.agent.manage` OU `ai.knowledge.manage`; o corpo aceita
+        `agentIds`, que mexe só nos agentes que a pessoa enxerga)
+GET|PUT|DELETE /ai/messages/:id/correction   ("Corrigir resposta" na bolha da IA:
+       a correção vira P/R na base do agente que respondeu; ver a seção 20)
 GET|POST /ai/automations  PATCH|DELETE /ai/automations/:id  (tudo isso: ai.agent.manage)
 GET    /calls/:id/analysis   (call.recording.play; transcrição e resumo já feitos, vazios se nunca pedidos)
 POST   /calls/:id/analysis   (call.recording.analyze E call.recording.play; transcreve e resume a
@@ -4114,6 +4118,25 @@ mesma checagem, e reaplicá-la depois do fetch já ter começado é tarde demais
 `text/html`/`text/plain` é aceito. Sem essa trava, "colar um link" na base de conhecimento
 seria porta para a API bater na própria rede interna a pedido de qualquer pessoa com a chave
 `ai.agent.manage`.
+
+**"Corrigir resposta": treinar a IA de dentro da conversa** (`modules/ai/corrections.ts`,
+`components/ai/ai-correction-modal.tsx`). A bolha de mensagem enviada pela IA ganha o item
+"Corrigir resposta": a pessoa vê o que a IA respondeu, a pergunta do cliente (sugerida pelas
+mensagens dele logo antes) e escreve a resposta certa, que vira uma fonte `faq` (P:/R:) na base
+do AGENTE QUE RESPONDEU (`metadata.aiAgentId`), ligada a ele pelo vínculo de sempre. Regras:
+(1) nada sai pelo WhatsApp e a mensagem enviada não muda — muda só o que a IA responde da
+próxima vez; (2) uma resposta tem UMA correção (`AiKnowledgeSource.correctedMessageId`, único,
+`SetNull`), então corrigir de novo edita a mesma fonte; (3) o recibo "Corrigida por Fulano em
+tal dia" mora em `Message.metadata.aiCorrection` (`readAiCorrection`/`withAiCorrection`, no
+shared) e viaja pelo `message:updated`, sem evento novo — a verdade é a fonte, e excluí-la pela
+base tira o recibo; (4) a resposta perde as linhas em branco de dentro, senão o par P/R viraria
+dois trechos na busca (`aiCorrectionContent`); (5) agente excluído recusa com 409, porque a
+correção ficaria solta. A chave é **`ai.knowledge.manage`** (padrão: supervisor sim, usuário
+não), separada de `ai.agent.manage` para o escritório pôr alguém treinando a IA sem entregar
+objetivo, limites, automações e departamentos do agente: ela abre só a aba Base de conhecimento
+(onde a pessoa também escolhe quais agentes usam cada fonte) e o item da bolha. A conversa
+precisa estar no `conversationScope` de quem corrige (fora dele, 404). Auditoria em
+`ai.correction_created`/`_updated`/`_deleted`.
 
 **Testes**: `ai-secrets`, `ai-knowledge` (recuperação lexical, inclusive a equivalência entre
 `url`/`document` e `text` depois de salvos), `ai-knowledge-extract` (a trava de SSRF, redirect,

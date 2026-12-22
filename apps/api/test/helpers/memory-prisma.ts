@@ -64,7 +64,11 @@ const RELATIONS: Record<string, Record<string, Relation>> = {
     departments: { foreignKey: "ruleId", table: "followUpRuleDepartment", many: true },
     steps: { foreignKey: "ruleId", table: "followUpRuleStep", many: true },
   },
-  aiKnowledgeSource: { agents: { foreignKey: "sourceId", table: "aiAgentKnowledgeSource", many: true } },
+  aiKnowledgeSource: {
+    agents: { foreignKey: "sourceId", table: "aiAgentKnowledgeSource", many: true },
+    createdBy: { localKey: "createdById", table: "user" },
+    correctedMessage: { localKey: "correctedMessageId", table: "message" },
+  },
   qualityRun: {
     items: { foreignKey: "runId", table: "qualityRunItem", many: true },
     evaluations: { foreignKey: "runId", table: "qualityEvaluation", many: true },

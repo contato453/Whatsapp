@@ -252,7 +252,7 @@ const NAV: NavEntry[] = [
         label: "Inteligência artificial",
         icon: Bot,
         minRole: "supervisor",
-        permission: ["ai.agent.manage", "ai.view_usage"],
+        permission: ["ai.agent.manage", "ai.view_usage", "ai.knowledge.manage"],
       },
     ],
   },

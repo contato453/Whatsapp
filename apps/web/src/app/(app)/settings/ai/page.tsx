@@ -20,7 +20,8 @@ import { GeneralPanel } from "@/components/ai/general-panel";
  * Configurações → Inteligência artificial.
  *
  * Abas por chave: admin vê tudo; `ai.agent.manage` abre agentes, automações
- * e base; `ai.view_usage` abre visão geral, consumo e logs. Provedores e
+ * e base; `ai.knowledge.manage` abre SÓ a base (quem treina a IA sem
+ * configurá-la); `ai.view_usage` abre visão geral, consumo e logs. Provedores e
  * configurações gerais são só do admin — e a API recusa de novo por conta
  * própria em cada rota.
  */
@@ -29,7 +30,7 @@ const TABS = [
   { key: "providers", label: "Provedores", need: "admin" },
   { key: "agents", label: "Agentes de IA", need: "manage" },
   { key: "automations", label: "Automações", need: "manage" },
-  { key: "knowledge", label: "Base de conhecimento", need: "manage" },
+  { key: "knowledge", label: "Base de conhecimento", need: "knowledge" },
   { key: "usage", label: "Consumo e limites", need: "usage" },
   { key: "logs", label: "Logs", need: "usage" },
   { key: "general", label: "Configurações gerais", need: "admin" },
@@ -56,7 +57,13 @@ function AiSettingsContent() {
   const params = useSearchParams();
   const isAdmin = user?.role === "admin";
   const allowed = (need: (typeof TABS)[number]["need"]) =>
-    need === "admin" ? isAdmin : need === "manage" ? can("ai.agent.manage") : can("ai.view_usage") || can("ai.agent.manage");
+    need === "admin"
+      ? isAdmin
+      : need === "manage"
+        ? can("ai.agent.manage")
+        : need === "knowledge"
+          ? can("ai.agent.manage") || can("ai.knowledge.manage")
+          : can("ai.view_usage") || can("ai.agent.manage");
   const tabs = TABS.filter((tab) => allowed(tab.need));
   const requested = params.get("tab") as TabKey | null;
   const active: TabKey = tabs.some((tab) => tab.key === requested) ? (requested as TabKey) : (tabs[0]?.key ?? "overview");

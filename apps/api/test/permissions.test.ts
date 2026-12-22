@@ -270,6 +270,7 @@ describe("padrões de fábrica (Usuário / Supervisor / Gerente)", () => {
     ["call.recording.delete", false, false, false],
     // Inteligência artificial
     ["ai.agent.manage", false, true, true],
+    ["ai.knowledge.manage", false, true, true],
     ["ai.view_usage", false, true, true],
     ["ai.session.stop", true, true, true],
     ["ai.session.resume", false, true, true],
