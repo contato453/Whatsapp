@@ -63,19 +63,22 @@ function clip(text: string, max: number): string {
 
 /**
  * O texto do aviso. Curto, com o pedido em destaque: quem lê está no celular
- * e precisa saber em uma olhada de qual cliente é e o que fazer.
+ * e precisa saber em uma olhada de qual cliente é e o que fazer. Cada campo
+ * vai com o rótulo em negrito e uma linha em branco entre eles, a pedido do
+ * escritório (22/12/2026): com tudo colado, o pedido some no meio do bloco.
  */
 export function buildSupervisionNotice(input: SupervisionNoticeInput): string {
   const lines: string[] = [];
+  const field = (label: string, value: string) => lines.push(`*${label}:* ${value}`);
   lines.push(input.kind === "request" ? "*Solicitação de cliente*" : "*Atendimento passado para a equipe*");
-  lines.push(`Conversa: ${input.conversationTitle}${input.instanceName ? ` (${input.instanceName})` : ""}`);
-  if (input.requester?.trim()) lines.push(`Quem pediu: ${clip(input.requester, 80)}`);
-  lines.push(`${input.kind === "request" ? "Pedido" : "Necessidade"}: ${clip(input.request, 600) || "não informado"}`);
-  if (input.details?.trim()) lines.push(`Detalhes: ${clip(input.details, 1000)}`);
-  if (input.kind === "transfer" && input.reason?.trim()) lines.push(`Motivo: ${clip(input.reason, 300)}`);
-  lines.push(`Registrado por: ${input.agentName}`);
+  field("Conversa", `${input.conversationTitle}${input.instanceName ? ` (${input.instanceName})` : ""}`);
+  if (input.requester?.trim()) field("Quem pediu", clip(input.requester, 80));
+  field(input.kind === "request" ? "Pedido" : "Necessidade", clip(input.request, 600) || "não informado");
+  if (input.details?.trim()) field("Detalhes", clip(input.details, 1000));
+  if (input.kind === "transfer" && input.reason?.trim()) field("Motivo", clip(input.reason, 300));
+  field("Registrado por", input.agentName);
   if (input.link) lines.push(`Abrir no AZVCHAT: ${input.link}`);
-  return lines.join("\n");
+  return lines.join("\n\n");
 }
 
 /** Endereço da conversa na tela, a partir do primeiro domínio configurado em WEB_ORIGIN. */

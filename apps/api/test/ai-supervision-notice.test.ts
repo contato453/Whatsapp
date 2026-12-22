@@ -134,8 +134,8 @@ describe("forward_request — passa a solicitação sem encerrar a IA", () => {
     expect(recorded.sends).toEqual([
       expect.objectContaining({ instanceId: "inst-ia-lincoln", chatId: SUPERVISION_GROUP.externalChatId }),
     ]);
-    expect(recorded.sends[0]!.text).toContain("Pedido: Admissão de colaborador");
-    expect(recorded.sends[0]!.text).toContain("Quem pediu: Joana");
+    expect(recorded.sends[0]!.text).toContain("*Pedido:* Admissão de colaborador");
+    expect(recorded.sends[0]!.text).toContain("*Quem pediu:* Joana");
     expect(recorded.sends[0]!.text).toContain("https://app.azvchat.com.br/inbox/conv-cliente");
     expect(recorded.messages[0]!.data).toMatchObject({ conversationId: SUPERVISION_GROUP.id, direction: "outbound" });
   });
@@ -210,8 +210,9 @@ describe("texto do aviso e link", () => {
       link: null,
     });
     expect(text).toContain("*Atendimento passado para a equipe*");
-    expect(text).toContain("Necessidade: Segunda via do boleto");
-    expect(text).toContain("Motivo: Assunto financeiro");
+    expect(text).toContain("*Necessidade:* Segunda via do boleto");
+    expect(text).toContain("*Motivo:* Assunto financeiro");
+    expect(text).toContain("\n\n*Motivo:*");
     expect(text).not.toContain("Abrir no AZVCHAT");
   });
 
