@@ -51,11 +51,13 @@ import { endAiSession, loadLatestSession, serializeAiSession } from "../../servi
 import { resolveTranscriptionModel } from "../../services/ai/attachments.js";
 import { periodRange } from "../dashboard/metrics.js";
 import type { AppDeps } from "../../types.js";
+import { aiCorrectionRoutes, clearCorrectionMarker } from "./corrections.js";
 import {
   serializeAiAgent,
   serializeAiAgentSummary,
   serializeAiAgentVersion,
   serializeAiAutomation,
+  AI_KNOWLEDGE_INCLUDE,
   serializeAiKnowledgeSource,
   serializeAiProvider,
   serializeAiUsageLog,
@@ -740,7 +742,7 @@ export async function aiRoutes(app: FastifyInstance, deps: AppDeps): Promise<voi
   // `ai.view_usage`. Mesmo escopo por departamento de `GET /ai/agents`.
   app.get(
     "/ai/agents/directory",
-    { preHandler: requireAnyPermission(deps, ["automation.manage", "ai.agent.manage", "ai.view_usage"]) },
+    { preHandler: requireAnyPermission(deps, ["automation.manage", "ai.agent.manage", "ai.view_usage", "ai.knowledge.manage"]) },
     async (request) => {
       const accessible = await accessibleDepartmentIds(prisma, request.user);
       const agents = await prisma.aiAgent.findMany({
@@ -1039,14 +1041,46 @@ export async function aiRoutes(app: FastifyInstance, deps: AppDeps): Promise<voi
   });
 
   // =========================================================================
-  // Base de conhecimento — ai.agent.manage
+  // Base de conhecimento — ai.agent.manage OU ai.knowledge.manage
   // =========================================================================
+  //
+  // `ai.knowledge.manage` existe para quem TREINA a IA sem configurá-la: ela
+  // abre estas rotas (e o "Corrigir resposta" da conversa), e nada do que
+  // decide onde e como o agente atende — objetivo, limites, automações.
 
-  app.get("/ai/knowledge", { preHandler: requirePermission(deps, "ai.agent.manage") }, async (request) => {
+  const knowledgeGuard = requireAnyPermission(deps, ["ai.agent.manage", "ai.knowledge.manage"]);
+
+  /**
+   * Troca quais agentes usam a fonte, MEXENDO SÓ nos agentes que a pessoa
+   * enxerga. Quem treina a IA do Comercial não vê o agente do Fiscal, e
+   * mandar a lista "inteira" do que ela vê apagaria o vínculo com o agente que
+   * ela nem sabe que existe.
+   */
+  async function syncKnowledgeAgents(sourceId: string, agentIds: string[], user: FastifyRequest["user"]): Promise<void> {
+    const accessible = await accessibleDepartmentIds(prisma, user);
+    const visible = await prisma.aiAgent.findMany({
+      where: { organizationId: user.organizationId, ...departmentResourceScope(accessible) },
+      select: { id: true },
+    });
+    const visibleIds = new Set(visible.map((agent) => agent.id));
+    const wanted = [...new Set(agentIds)];
+    if (wanted.some((id) => !visibleIds.has(id))) throw new AppError("Agente inválido", 400, "invalid_agent");
+    await prisma.aiAgentKnowledgeSource.deleteMany({
+      where: { sourceId, agentId: { in: [...visibleIds].filter((id) => !wanted.includes(id)) } },
+    });
+    const existing = await prisma.aiAgentKnowledgeSource.findMany({ where: { sourceId }, select: { agentId: true } });
+    const linked = new Set(existing.map((link) => link.agentId));
+    const missing = wanted.filter((id) => !linked.has(id));
+    if (missing.length > 0) {
+      await prisma.aiAgentKnowledgeSource.createMany({ data: missing.map((agentId) => ({ agentId, sourceId })) });
+    }
+  }
+
+  app.get("/ai/knowledge", { preHandler: knowledgeGuard }, async (request) => {
     const sources = await prisma.aiKnowledgeSource.findMany({
       where: { organizationId: request.user.organizationId },
       orderBy: { title: "asc" },
-      include: { _count: { select: { agents: true } } },
+      include: AI_KNOWLEDGE_INCLUDE,
     });
     return { sources: sources.map(serializeAiKnowledgeSource) };
   });
@@ -1056,12 +1090,12 @@ export async function aiRoutes(app: FastifyInstance, deps: AppDeps): Promise<voi
   // POST/PATCH de sempre, depois da equipe revisar o que saiu.
   const extractUrlSchema = z.object({ url: z.string().url().max(2000) });
 
-  app.post("/ai/knowledge/extract-url", { preHandler: requirePermission(deps, "ai.agent.manage") }, async (request) => {
+  app.post("/ai/knowledge/extract-url", { preHandler: knowledgeGuard }, async (request) => {
     const { url } = extractUrlSchema.parse(request.body);
     return extractUrlText(url);
   });
 
-  app.post("/ai/knowledge/extract-document", { preHandler: requirePermission(deps, "ai.agent.manage") }, async (request) => {
+  app.post("/ai/knowledge/extract-document", { preHandler: knowledgeGuard }, async (request) => {
     const file = await request.file();
     if (!file) throw new AppError("Selecione um arquivo.", 400, "file_required");
     const buffer = await file.toBuffer();
@@ -1076,36 +1110,48 @@ export async function aiRoutes(app: FastifyInstance, deps: AppDeps): Promise<voi
     // nunca validado contra `kind`, porque nada aqui depende dele.
     sourceRef: z.string().max(500).nullable().optional(),
     active: z.boolean().default(true),
+    // Ausente = não mexe nos vínculos (aba antiga, ou a tela do agente, que
+    // escolhe as fontes pelo outro lado).
+    agentIds: z.array(z.string().uuid()).max(50).optional(),
   });
 
-  app.post("/ai/knowledge", { preHandler: requirePermission(deps, "ai.agent.manage") }, async (request, reply) => {
-    const body = knowledgeSchema.parse(request.body);
+  app.post("/ai/knowledge", { preHandler: knowledgeGuard }, async (request, reply) => {
+    const { agentIds, ...body } = knowledgeSchema.parse(request.body);
     const created = await prisma.aiKnowledgeSource.create({
       data: { organizationId: request.user.organizationId, ...body, createdById: request.user.sub },
-      include: { _count: { select: { agents: true } } },
     });
-    deps.audit.record({ organizationId: request.user.organizationId, userId: request.user.sub, action: "ai.knowledge_created", entityType: "AiKnowledgeSource", entityId: created.id, metadata: { title: created.title, kind: created.kind } });
-    return reply.status(201).send({ source: serializeAiKnowledgeSource(created) });
+    if (agentIds) await syncKnowledgeAgents(created.id, agentIds, request.user);
+    const full = await prisma.aiKnowledgeSource.findFirst({ where: { id: created.id }, include: AI_KNOWLEDGE_INCLUDE });
+    if (!full) throw new NotFoundError("Fonte de conhecimento");
+    deps.audit.record({ organizationId: request.user.organizationId, userId: request.user.sub, action: "ai.knowledge_created", entityType: "AiKnowledgeSource", entityId: created.id, metadata: { title: created.title, kind: created.kind, agentIds: agentIds ?? null } });
+    return reply.status(201).send({ source: serializeAiKnowledgeSource(full) });
   });
 
-  app.patch("/ai/knowledge/:id", { preHandler: requirePermission(deps, "ai.agent.manage") }, async (request) => {
+  app.patch("/ai/knowledge/:id", { preHandler: knowledgeGuard }, async (request) => {
     const { id } = idParams.parse(request.params);
-    const body = knowledgeSchema.partial().parse(request.body);
+    const { agentIds, ...body } = knowledgeSchema.partial().parse(request.body);
     const existing = await prisma.aiKnowledgeSource.findFirst({ where: { id, organizationId: request.user.organizationId } });
     if (!existing) throw new NotFoundError("Fonte de conhecimento");
-    const updated = await prisma.aiKnowledgeSource.update({ where: { id }, data: body, include: { _count: { select: { agents: true } } } });
-    deps.audit.record({ organizationId: request.user.organizationId, userId: request.user.sub, action: "ai.knowledge_updated", entityType: "AiKnowledgeSource", entityId: id, metadata: { title: updated.title } });
+    await prisma.aiKnowledgeSource.update({ where: { id }, data: body });
+    if (agentIds) await syncKnowledgeAgents(id, agentIds, request.user);
+    const updated = await prisma.aiKnowledgeSource.findFirst({ where: { id }, include: AI_KNOWLEDGE_INCLUDE });
+    if (!updated) throw new NotFoundError("Fonte de conhecimento");
+    deps.audit.record({ organizationId: request.user.organizationId, userId: request.user.sub, action: "ai.knowledge_updated", entityType: "AiKnowledgeSource", entityId: id, metadata: { title: updated.title, agentIds: agentIds ?? null } });
     return { source: serializeAiKnowledgeSource(updated) };
   });
 
-  app.delete("/ai/knowledge/:id", { preHandler: requirePermission(deps, "ai.agent.manage") }, async (request) => {
+  app.delete("/ai/knowledge/:id", { preHandler: knowledgeGuard }, async (request) => {
     const { id } = idParams.parse(request.params);
     const existing = await prisma.aiKnowledgeSource.findFirst({ where: { id, organizationId: request.user.organizationId } });
     if (!existing) throw new NotFoundError("Fonte de conhecimento");
     await prisma.aiKnowledgeSource.delete({ where: { id } });
+    // Fonte que era correção: a bolha da conversa deixa de dizer "corrigida".
+    if (existing.correctedMessageId) await clearCorrectionMarker(deps, existing.correctedMessageId);
     deps.audit.record({ organizationId: request.user.organizationId, userId: request.user.sub, action: "ai.knowledge_deleted", entityType: "AiKnowledgeSource", entityId: id, metadata: { title: existing.title } });
     return { ok: true };
   });
+
+  await aiCorrectionRoutes(app, deps);
 
   // =========================================================================
   // Automações — ai.agent.manage

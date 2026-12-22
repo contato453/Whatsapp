@@ -1135,6 +1135,108 @@ export function isAiMessage(metadata: unknown): metadata is AiMessageOriginMetad
 }
 
 // ---------------------------------------------------------------------------
+// Correção de resposta da IA (treino pela conversa)
+// ---------------------------------------------------------------------------
+
+/**
+ * A equipe corrige uma resposta que a IA mandou, e a correção vira uma
+ * pergunta e resposta na base do agente que respondeu. A fonte de verdade é
+ * a fonte de conhecimento (`AiKnowledgeSource.correctedMessageId`); a marca
+ * no `metadata` da mensagem é só o RECIBO que a bolha desenha ("corrigida por
+ * Fulano em 22/12"), e viaja pelo `message:updated` de sempre, sem evento
+ * novo. A correção NUNCA muda o que o cliente recebeu: a mensagem enviada
+ * continua igual, e o que muda é o que a IA responde da próxima vez.
+ */
+export const AI_CORRECTION_METADATA_KEY = "aiCorrection";
+
+export interface AiCorrectionMarker {
+  sourceId: string;
+  byUserId: string | null;
+  byName: string;
+  /** ISO da última gravação da correção. */
+  at: string;
+}
+
+export function readAiCorrection(metadata: unknown): AiCorrectionMarker | null {
+  if (!metadata || typeof metadata !== "object") return null;
+  const raw = (metadata as Record<string, unknown>)[AI_CORRECTION_METADATA_KEY];
+  if (!raw || typeof raw !== "object") return null;
+  const value = raw as Record<string, unknown>;
+  if (typeof value.sourceId !== "string" || typeof value.byName !== "string" || typeof value.at !== "string") return null;
+  return {
+    sourceId: value.sourceId,
+    byUserId: typeof value.byUserId === "string" ? value.byUserId : null,
+    byName: value.byName,
+    at: value.at,
+  };
+}
+
+/** Grava (ou tira, com `null`) a marca, PRESERVANDO o resto do metadata. */
+export function withAiCorrection(metadata: unknown, marker: AiCorrectionMarker | null): Record<string, unknown> {
+  const base = metadata && typeof metadata === "object" && !Array.isArray(metadata) ? { ...(metadata as Record<string, unknown>) } : {};
+  if (marker) base[AI_CORRECTION_METADATA_KEY] = marker;
+  else delete base[AI_CORRECTION_METADATA_KEY];
+  return base;
+}
+
+export const AI_CORRECTION_QUESTION_MAX_CHARS = 2000;
+export const AI_CORRECTION_ANSWER_MAX_CHARS = 4000;
+const AI_CORRECTION_TITLE_PREFIX = "Correção: ";
+
+/** Título da fonte: o começo da pergunta, para a lista da base se ler sozinha. */
+export function aiCorrectionTitle(question: string): string {
+  const flat = question.replace(/\s+/g, " ").trim();
+  const room = 120 - AI_CORRECTION_TITLE_PREFIX.length;
+  const cut = flat.length > room ? `${flat.slice(0, room - 1).trimEnd()}…` : flat;
+  return `${AI_CORRECTION_TITLE_PREFIX}${cut || "resposta da IA"}`;
+}
+
+/**
+ * O conteúdo no formato P:/R: que a base já entende (`chunkSource` corta FAQ
+ * por bloco separado por linha em branco). A pergunta vira UMA linha e a
+ * resposta perde as linhas em branco de dentro: uma linha vazia no meio
+ * partiria o par em dois trechos, e a resposta seria achada sem a pergunta.
+ */
+export function aiCorrectionContent(question: string, answer: string): string {
+  const q = question.replace(/\s+/g, " ").trim();
+  const a = answer
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .filter((line) => line.trim().length > 0)
+    .join("\n")
+    .trim();
+  return `P: ${q}\nR: ${a}`;
+}
+
+/** Desfaz `aiCorrectionContent`, para a tela abrir a correção para editar. */
+export function parseAiCorrectionContent(content: string): { question: string; answer: string } {
+  const match = /^P:\s*([^\n]*)\nR:\s*([\s\S]*)$/.exec(content.trim());
+  if (!match) return { question: "", answer: content.trim() };
+  return { question: (match[1] ?? "").trim(), answer: (match[2] ?? "").trim() };
+}
+
+export interface AiCorrectionDto {
+  sourceId: string;
+  question: string;
+  answer: string;
+  active: boolean;
+  createdBy: { id: string; name: string } | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** O que a tela precisa para abrir o formulário de correção. */
+export interface AiCorrectionContextDto {
+  messageId: string;
+  agent: { id: string; name: string } | null;
+  /** O que a IA respondeu — o texto que o cliente recebeu. */
+  aiAnswer: string;
+  /** As mensagens do cliente logo antes da resposta, já em texto. */
+  suggestedQuestion: string;
+  correction: AiCorrectionDto | null;
+}
+
+// ---------------------------------------------------------------------------
 // Consumo
 // ---------------------------------------------------------------------------
 
@@ -1400,6 +1502,13 @@ export interface AiKnowledgeSourceDto {
   active: boolean;
   /** Quantos agentes usam esta fonte. */
   agentsCount: number;
+  /** Quais agentes usam (os ids). */
+  agentIds: string[];
+  /** Nasceu de uma correção feita na conversa: a mensagem corrigida. */
+  correctedMessageId: string | null;
+  /** Conversa da mensagem corrigida, para a tela levar até ela. */
+  correctedConversationId: string | null;
+  createdBy: { id: string; name: string } | null;
   updatedAt: string;
 }
 

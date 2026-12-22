@@ -698,6 +698,7 @@ model Message {
   pinnedItems            PinnedItem[]
   integrationMessageLogs IntegrationMessageLog[]
   broadcastDeliveries BroadcastDelivery[]
+  aiKnowledgeCorrection AiKnowledgeSource? @relation("AiKnowledgeCorrection")
   callAnalysis        CallAnalysis?
 
   @@unique([conversationId, externalMessageId])
@@ -2495,13 +2496,20 @@ model AiKnowledgeSource {
   /// nada. Nulo para `text`/`faq`, que a equipe digitou direto.
   sourceRef      String?
   active         Boolean         @default(true)
+  /// Nasceu de uma CORREÇÃO feita na conversa ("Corrigir resposta" na bolha
+  /// da IA): a mensagem da IA que foi corrigida. Única, porque a mesma
+  /// resposta corrigida duas vezes é a MESMA correção editada, e não duas
+  /// fontes brigando na busca. `SetNull`: a mensagem some (conversa
+  /// excluída) e o aprendizado fica.
+  correctedMessageId String?        @unique
   createdById    String?
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
 
-  organization Organization             @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  createdBy    User?                    @relation("AiKnowledgeCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-  agents       AiAgentKnowledgeSource[]
+  organization     Organization             @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy        User?                    @relation("AiKnowledgeCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  correctedMessage Message?                 @relation("AiKnowledgeCorrection", fields: [correctedMessageId], references: [id], onDelete: SetNull)
+  agents           AiAgentKnowledgeSource[]
 
   @@index([organizationId, active])
   @@map("ai_knowledge_sources")

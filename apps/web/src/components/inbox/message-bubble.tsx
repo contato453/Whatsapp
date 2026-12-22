@@ -29,6 +29,7 @@ import {
   Video,
   XCircle,
   Bot,
+  GraduationCap,
 } from "lucide-react";
 import {
   EDIT_CONTENT_UNAVAILABLE_HINT,
@@ -43,6 +44,7 @@ import {
   quotedPreviewText,
   readAiAttachmentInsight,
   readMessageVersions,
+  readAiCorrection,
 } from "@azvchat/shared";
 import { api, fetchMediaBlobUrl } from "@/lib/api";
 import { tallyPollVotes } from "@azvchat/shared";
@@ -58,6 +60,7 @@ import { cn, formatPhone } from "@/lib/utils";
 import type { MessageDto } from "@/lib/types";
 import { Spinner } from "@/components/ui";
 import { AudioPlayer } from "./audio-player";
+import { AiCorrectionModal } from "@/components/ai/ai-correction-modal";
 import { FormattedText, makeMentionResolver } from "./formatted-text";
 
 /** Emojis oferecidos no acesso rápido de reação. */
@@ -589,8 +592,16 @@ export function MessageBubble({
     message.senderName ?? (message.senderPhone ? formatPhone(message.senderPhone) : "Desconhecido");
   const [menuOpen, setMenuOpen] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [correcting, setCorrecting] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const reactions = groupReactions(message);
+  const { can } = useAuth();
+  // Treinar a IA é a chave própria (`ai.knowledge.manage`) ou a ampla de
+  // configurar agentes — a mesma régua da rota, para o item sumir quando a
+  // API recusaria.
+  const canCorrect =
+    outbound && !message.deletedAt && isAiMessage(message.metadata) && (can("ai.knowledge.manage") || can("ai.agent.manage"));
+  const correction = isAiMessage(message.metadata) ? readAiCorrection(message.metadata) : null;
 
   useEffect(() => {
     if (!menuOpen && !emojiOpen) return;
@@ -633,6 +644,7 @@ export function MessageBubble({
           onDelete={onDelete}
           onPin={onPin}
           onUnpin={onUnpin}
+          onCorrect={canCorrect ? () => setCorrecting(true) : undefined}
         />
       )}
 
@@ -785,6 +797,22 @@ export function MessageBubble({
           {outbound && !message.deletedAt && <StatusIcon status={message.status} />}
         </p>
 
+        {/* Recibo da correção: a equipe vê que esta resposta já ensinou a IA,
+            e por quem. A mensagem do cliente continua a mesma. */}
+        {correction && !message.deletedAt && (
+          <button
+            type="button"
+            disabled={!canCorrect}
+            onClick={() => setCorrecting(true)}
+            title={canCorrect ? "Ver ou editar a correção" : undefined}
+            className="mt-1 flex items-center gap-1 rounded-full border border-black/10 bg-white/60 px-2 py-0.5 text-[10px] text-chat-sent-meta enabled:hover:bg-white"
+          >
+            <GraduationCap className="h-3 w-3" />
+            Corrigida por {correction.byName} em{" "}
+            {new Date(correction.at).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}
+          </button>
+        )}
+
         {/* Reações */}
         {reactions.length > 0 && (
           <div className="mt-1 flex flex-wrap gap-1">
@@ -829,6 +857,7 @@ export function MessageBubble({
           onUnpin={onUnpin}
         />
       )}
+      {correcting && <AiCorrectionModal messageId={message.id} onClose={() => setCorrecting(false)} />}
     </div>
   );
 }
@@ -849,6 +878,7 @@ function MessageActions({
   onDelete,
   onPin,
   onUnpin,
+  onCorrect,
 }: {
   side: "left" | "right";
   message: MessageDto;
@@ -865,6 +895,8 @@ function MessageActions({
   onDelete: (message: MessageDto) => void;
   onPin: (message: MessageDto) => void;
   onUnpin: (message: MessageDto) => void;
+  /** Só existe em resposta da IA e para quem pode treiná-la. */
+  onCorrect?: () => void;
 }) {
   const { can } = useAuth();
   const outbound = message.direction === "outbound";
@@ -993,6 +1025,17 @@ function MessageActions({
                 <Pin className="h-3.5 w-3.5" /> Fixar
               </button>
             ))}
+          {onCorrect && (
+            <button
+              onClick={() => {
+                onCorrect();
+                setMenuOpen(false);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-50"
+            >
+              <GraduationCap className="h-3.5 w-3.5" /> Corrigir resposta
+            </button>
+          )}
           {canEdit && (
             <button
               onClick={() => {

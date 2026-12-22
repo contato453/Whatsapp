@@ -21,6 +21,8 @@ import type {
   AiAutomationDto,
   AiKnowledgeExtractionResult,
   AiKnowledgeSourceDto,
+  AiCorrectionContextDto,
+  AiCorrectionDto,
   AiModelDto,
   AiProviderBillingDto,
   AiProviderDto,
@@ -538,6 +540,8 @@ export interface AiKnowledgeInput {
   content: string;
   sourceRef?: string | null;
   active: boolean;
+  /** Quais agentes usam a fonte. Ausente = não mexe nos vínculos. */
+  agentIds?: string[];
 }
 
 export interface AiLogsQuery {
@@ -625,6 +629,12 @@ export const aiApi = {
   updateKnowledge: (id: string, input: Partial<AiKnowledgeInput>) =>
     api.patch<{ source: AiKnowledgeSourceDto }>(`/ai/knowledge/${id}`, input).then((data) => data.source),
   deleteKnowledge: (id: string) => api.delete<{ ok: true }>(`/ai/knowledge/${id}`),
+  // "Corrigir resposta" na bolha da IA: a correção vira P/R na base do agente.
+  correctionContext: (messageId: string) =>
+    api.get<{ context: AiCorrectionContextDto }>(`/ai/messages/${messageId}/correction`).then((data) => data.context),
+  saveCorrection: (messageId: string, input: { question: string; answer: string; active?: boolean }) =>
+    api.put<{ correction: AiCorrectionDto }>(`/ai/messages/${messageId}/correction`, input).then((data) => data.correction),
+  deleteCorrection: (messageId: string) => api.delete<{ ok: true }>(`/ai/messages/${messageId}/correction`),
   // As duas só extraem texto — nada é gravado até o Salvar de sempre.
   extractKnowledgeUrl: (url: string) => api.post<AiKnowledgeExtractionResult>("/ai/knowledge/extract-url", { url }),
   extractKnowledgeDocument: (file: File) => {

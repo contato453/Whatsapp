@@ -28,7 +28,7 @@ export default function SettingsPage() {
   const { user, setSession, setUser, can } = useAuth();
   // Esconder e recusar andam juntos: o card aparece para quem alguma aba da
   // tela de IA aceita (admin, ou as chaves de agentes/consumo).
-  const showAi = user?.role === "admin" || can("ai.agent.manage") || can("ai.view_usage");
+  const showAi = user?.role === "admin" || can("ai.agent.manage") || can("ai.view_usage") || can("ai.knowledge.manage");
 
   return (
     <div className="thin-scroll h-full overflow-y-auto p-8">

@@ -119,9 +119,21 @@ export function serializeAiAgentVersion(
   };
 }
 
+/** O `include` de toda leitura de fonte — a lista e a resposta de gravar. */
+export const AI_KNOWLEDGE_INCLUDE = {
+  agents: { select: { agentId: true } },
+  createdBy: { select: { id: true, name: true } },
+  correctedMessage: { select: { conversationId: true } },
+} as const;
+
 export function serializeAiKnowledgeSource(
-  source: AiKnowledgeSource & { _count?: { agents: number } },
+  source: AiKnowledgeSource & {
+    agents?: Array<{ agentId: string }>;
+    createdBy?: { id: string; name: string } | null;
+    correctedMessage?: { conversationId: string } | null;
+  },
 ): AiKnowledgeSourceDto {
+  const agentIds = (source.agents ?? []).map((link) => link.agentId);
   return {
     id: source.id,
     title: source.title,
@@ -129,7 +141,11 @@ export function serializeAiKnowledgeSource(
     content: source.content,
     sourceRef: source.sourceRef,
     active: source.active,
-    agentsCount: source._count?.agents ?? 0,
+    agentsCount: agentIds.length,
+    agentIds,
+    correctedMessageId: source.correctedMessageId ?? null,
+    correctedConversationId: source.correctedMessage?.conversationId ?? null,
+    createdBy: source.createdBy ? { id: source.createdBy.id, name: source.createdBy.name } : null,
     updatedAt: source.updatedAt.toISOString(),
   };
 }

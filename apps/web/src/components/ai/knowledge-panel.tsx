@@ -1,13 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { BookOpen, Link2, Pencil, Plus, Trash2, Upload } from "lucide-react";
+import Link from "next/link";
+import { BookOpen, GraduationCap, Link2, Pencil, Plus, Trash2, Upload } from "lucide-react";
 import {
   AI_KNOWLEDGE_EXTRACTED_KINDS,
   AI_KNOWLEDGE_KINDS,
   AI_KNOWLEDGE_KIND_LABELS,
   AI_KNOWLEDGE_MAX_CHARS,
   type AiKnowledgeKind,
+  type AiAgentDirectoryDto,
   type AiKnowledgeSourceDto,
 } from "@azvchat/shared";
 import { ApiError, aiApi, type AiKnowledgeInput } from "@/lib/api";
@@ -29,7 +31,7 @@ import { Notice, Select, Toggle } from "./ai-ui";
  * nunca um botão de "atualizar".
  */
 
-const EMPTY: AiKnowledgeInput = { title: "", kind: "text", content: "", sourceRef: null, active: true };
+const EMPTY: AiKnowledgeInput = { title: "", kind: "text", content: "", sourceRef: null, active: true, agentIds: [] };
 
 const FAQ_HINT = "P: Vocês atendem MEI?\nR: Sim, atendemos MEI com plano específico.\n\nP: Qual o horário de atendimento?\nR: De segunda a sexta, das 8h às 18h.";
 
@@ -39,6 +41,9 @@ function isExtractedKind(kind: AiKnowledgeKind): boolean {
 
 export function KnowledgePanel() {
   const [sources, setSources] = useState<AiKnowledgeSourceDto[] | null>(null);
+  // Quem treina a IA escolhe aqui quais agentes usam cada fonte — sem isso,
+  // uma fonte nova ficaria solta, e só quem configura agentes a ligaria.
+  const [agents, setAgents] = useState<AiAgentDirectoryDto[]>([]);
   const [editing, setEditing] = useState<AiKnowledgeSourceDto | "new" | null>(null);
   const [form, setForm] = useState<AiKnowledgeInput>(EMPTY);
   const [error, setError] = useState<string | null>(null);
@@ -53,7 +58,9 @@ export function KnowledgePanel() {
 
   const load = useCallback(async () => {
     try {
-      setSources(await aiApi.knowledge());
+      const [list, directory] = await Promise.all([aiApi.knowledge(), aiApi.agentsDirectory().catch(() => [])]);
+      setSources(list);
+      setAgents(directory);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Não foi possível carregar a base");
     }
@@ -71,7 +78,16 @@ export function KnowledgePanel() {
     setForm(
       target === "new"
         ? EMPTY
-        : { title: target.title, kind: target.kind, content: target.content, sourceRef: target.sourceRef, active: target.active },
+        : {
+            title: target.title,
+            kind: target.kind,
+            content: target.content,
+            sourceRef: target.sourceRef,
+            active: target.active,
+            // Só os agentes que a pessoa enxerga: a API mexe só nesses, e o
+            // vínculo com agente de outra área fica como está.
+            agentIds: target.agentIds.filter((id) => agents.some((agent) => agent.id === id)),
+          },
     );
     resetExtractionState();
   }
@@ -123,8 +139,12 @@ export function KnowledgePanel() {
     setBusy(true);
     setError(null);
     try {
-      if (editing === "new") await aiApi.createKnowledge(form);
-      else await aiApi.updateKnowledge(editing.id, form);
+      // Sem a lista de agentes carregada, os vínculos não vão no corpo: mandar
+      // uma lista vazia desligaria a fonte de todos os agentes.
+      const { agentIds, ...rest } = form;
+      const payload: AiKnowledgeInput = agents.length > 0 ? { ...rest, agentIds } : rest;
+      if (editing === "new") await aiApi.createKnowledge(payload);
+      else await aiApi.updateKnowledge(editing.id, payload);
       setEditing(null);
       await load();
     } catch (err) {
@@ -156,8 +176,9 @@ export function KnowledgePanel() {
     <div className="space-y-4">
       <div className="flex items-start justify-between gap-4">
         <p className="text-sm text-slate-500">
-          O que a IA pode consultar: serviços, FAQ, informações institucionais, procedimentos. Cada agente escolhe
-          suas fontes; só os trechos relevantes para a pergunta vão ao modelo.
+          O que a IA pode consultar: serviços, FAQ, informações institucionais, procedimentos. Cada fonte diz quais
+          agentes a usam; só os trechos relevantes para a pergunta vão ao modelo. Para corrigir uma resposta que a IA
+          já mandou, use "Corrigir resposta" no menu da mensagem, dentro da conversa.
         </p>
         <Button onClick={() => open("new")}>
           <Plus className="h-4 w-4" /> Nova fonte
@@ -177,11 +198,25 @@ export function KnowledgePanel() {
                   {source.title}
                   <Badge>{AI_KNOWLEDGE_KIND_LABELS[source.kind]}</Badge>
                   {!source.active && <Badge color="#b45309">Inativa</Badge>}
+                  {source.correctedMessageId && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-brand-50 px-2 py-0.5 text-[11px] font-normal text-brand-700">
+                      <GraduationCap className="h-3 w-3" /> Correção feita na conversa
+                    </span>
+                  )}
                 </p>
                 <p className="truncate text-xs text-slate-400">{source.content.slice(0, 160)}</p>
                 <p className="text-[11px] text-slate-400">
                   {source.content.length.toLocaleString("pt-BR")} caracteres · usada por {source.agentsCount} agente(s) · {formatDateTime(source.updatedAt)}
                   {source.sourceRef && <> · extraída de {source.sourceRef}</>}
+                  {source.createdBy && <> · por {source.createdBy.name}</>}
+                  {source.correctedConversationId && (
+                    <>
+                      {" · "}
+                      <Link href={`/inbox/${source.correctedConversationId}`} className="text-brand-600 hover:underline">
+                        abrir conversa
+                      </Link>
+                    </>
+                  )}
                 </p>
               </div>
               <Button size="sm" variant="ghost" onClick={() => open(source)}>
@@ -278,6 +313,32 @@ export function KnowledgePanel() {
           <p className="text-[11px] text-slate-400">
             {form.content.length.toLocaleString("pt-BR")} / {AI_KNOWLEDGE_MAX_CHARS.toLocaleString("pt-BR")} caracteres
           </p>
+          {agents.length > 0 && (
+            <Field label="Agentes que usam esta fonte">
+              <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                {agents.map((agent) => {
+                  const checked = form.agentIds?.includes(agent.id) ?? false;
+                  return (
+                    <label key={agent.id} className="flex items-center gap-1.5 text-sm text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setForm({
+                            ...form,
+                            agentIds: checked
+                              ? (form.agentIds ?? []).filter((id) => id !== agent.id)
+                              : [...(form.agentIds ?? []), agent.id],
+                          })
+                        }
+                      />
+                      {agent.name}
+                    </label>
+                  );
+                })}
+              </div>
+            </Field>
+          )}
           <Toggle checked={form.active} onChange={(checked) => setForm({ ...form, active: checked })} label="Fonte ativa" hint="Inativa continua cadastrada, mas nenhum agente a consulta." />
           {error && <Notice tone="error">{error}</Notice>}
           <div className="flex justify-end gap-2">
