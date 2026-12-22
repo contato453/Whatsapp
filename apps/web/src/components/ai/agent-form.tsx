@@ -47,6 +47,8 @@ export interface AgentFormOptions {
   departments: DepartmentDto[];
   allDepartments: DepartmentDto[];
   users: UserDirectoryDto[];
+  /** Grupos que podem receber o aviso à supervisão (resumo pelo WhatsApp). */
+  supervisionGroups: Array<{ id: string; title: string; instanceName: string | null }>;
   knowledge: AiKnowledgeSourceDto[];
   models: AiModelDto[];
   defaultModel: string | null;
@@ -255,6 +257,29 @@ export function AgentForm({
             </Field>
           )}
         </div>
+        <Field label="Grupo da supervisão (recebe o resumo pelo WhatsApp)">
+          <Select
+            value={config.handoff.notifyConversationId ?? ""}
+            onChange={(event) => patchSection("handoff", { notifyConversationId: event.target.value || null })}
+          >
+            <option value="">Ninguém é avisado (só a nota interna)</option>
+            {config.handoff.notifyConversationId &&
+              !options.supervisionGroups.some((group) => group.id === config.handoff.notifyConversationId) && (
+                <option value={config.handoff.notifyConversationId}>Grupo configurado (fora da sua lista)</option>
+              )}
+            {options.supervisionGroups.map((group) => (
+              <option key={group.id} value={group.id}>
+                {group.title}
+                {group.instanceName ? ` (${group.instanceName})` : ""}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <p className="-mt-2 text-xs text-slate-500">
+          A cada transferência, e a cada solicitação passada à supervisão (capacidade &quot;Passar solicitações à
+          supervisão&quot;), a IA manda neste grupo um resumo com a conversa, o pedido e o link para abrir no AZVCHAT. O
+          grupo pode ser de outro número.
+        </p>
         <div className="grid gap-4 md:grid-cols-2">
           <Field label="Mensagem ao cliente ao transferir">
             <Textarea rows={2} maxLength={1000} value={config.handoff.transferMessage} onChange={(event) => patchSection("handoff", { transferMessage: event.target.value })} />

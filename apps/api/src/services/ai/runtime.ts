@@ -58,6 +58,7 @@ import {
 import { buildToolDefinitions } from "./tools.js";
 import { companyFactLines } from "./company-facts.js";
 import { ensureAttachmentInsights, resolveTranscriptionModel } from "./attachments.js";
+import { buildSupervisionNotice, conversationLink, sendSupervisionNotice } from "./supervision-notice.js";
 
 /**
  * O MOTOR do atendimento por IA.
@@ -121,6 +122,11 @@ export interface AiRuntimeDeps {
    * que serve a rota autenticada de mídia: o arquivo nunca é buscado por URL.
    */
   media: MediaStorage;
+  /**
+   * Domínio da tela (o primeiro de WEB_ORIGIN), para o aviso à supervisão
+   * levar o link da conversa. Ausente, o aviso sai sem link.
+   */
+  webOrigin?: string;
 }
 
 type SessionRow = AiSession & {
@@ -904,6 +910,7 @@ export class AiRuntime {
       tagNames: env.tags.map((tag) => tag.name),
       collectFieldKeys: config.dataCollection.fields.map((field) => field.key),
       canReact: !!env.reactTarget,
+      canForward: !!env.supervision,
     });
     const messages: AiChatMessage[] = [{ role: "system", content: system }, ...history, ...newTurns];
 
@@ -1178,6 +1185,27 @@ export class AiRuntime {
         }),
       ),
       azevedoOsEnabled: this.deps.azevedoOs.enabled,
+      supervision: await this.supervisionContext(conversation, config),
+    };
+  }
+
+  /**
+   * O que o aviso à supervisão precisa saber da conversa do cliente. Nulo sem
+   * grupo configurado no agente: aí `forward_request` nem é oferecida.
+   */
+  private async supervisionContext(conversation: Conversation, config: AiAgentConfig): Promise<ActionEnvironment["supervision"]> {
+    const targetConversationId = config.handoff.notifyConversationId;
+    if (!targetConversationId) return null;
+    const { prisma } = this.deps;
+    const [instance, personName] = await Promise.all([
+      prisma.whatsAppInstance.findUnique({ where: { id: conversation.whatsappInstanceId }, select: { name: true } }),
+      resolveConversationPersonName(prisma, conversation.organizationId, conversation),
+    ]);
+    return {
+      targetConversationId,
+      conversationTitle: conversation.customTitle ?? personName ?? conversation.title,
+      instanceName: instance?.name ?? null,
+      link: conversationLink(this.deps.webOrigin, conversation.id),
     };
   }
 
@@ -1566,6 +1594,28 @@ export class AiRuntime {
     await prisma.internalNote.create({
       data: { organizationId: conversation.organizationId, conversationId: conversation.id, userId: null, content: summary },
     });
+    // O mesmo resumo, curto, no grupo da supervisão: a nota interna sozinha
+    // não avisa ninguém. Falhar aqui nunca impede a transferência.
+    const supervision = await this.supervisionContext(conversation, config);
+    if (supervision) {
+      await sendSupervisionNotice(this.deps, {
+        organizationId: conversation.organizationId,
+        targetConversationId: supervision.targetConversationId,
+        agentId: session.agentId,
+        agentName: session.agent.name,
+        text: buildSupervisionNotice({
+          kind: "transfer",
+          agentName: session.agent.name,
+          conversationTitle: supervision.conversationTitle,
+          instanceName: supervision.instanceName,
+          requester: state.collected.nome ?? null,
+          request: terminal.need || terminal.subject || state.subject || "",
+          details: terminal.summary || state.summary || null,
+          reason: terminal.reason,
+          link: supervision.link,
+        }),
+      });
+    }
     await this.routeConversationForHandoff(conversation, session.agent, config, terminal.reason);
     // Volta a "aberto" na fila humana: uma régua de follow-up pendurada sai.
     await this.followUp(() => reconcileConversation(this.deps, conversation.id), conversation.id);

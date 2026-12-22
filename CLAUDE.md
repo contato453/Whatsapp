@@ -4007,6 +4007,21 @@ Google chega exportado em texto; (5) o cliente do Azevedo-OS usa 30 s de timeout
 porque a busca desce várias pastas. Testes em `ai-actions.test.ts` ("Drive da empresa") e
 `ai-runtime.test.ts` ("PDF do Drive da empresa").
 
+**RESUMO DA SOLICITAÇÃO NO GRUPO DA SUPERVISÃO** (dezembro de 2026, pedido do Lincoln: quando o
+cliente pede algo que depende de tarefa da equipe, "ele deveria fazer um resumo e passar para o
+superior o que aquele cliente de fato está buscando ou quer", enquanto isso não entra na Central de
+Solicitações do Portal). `AiAgentConfig.handoff.notifyConversationId` aponta uma conversa de GRUPO da
+equipe (no escritório, o "Portal Azevedo", pelo número "IA de Lincoln"), e `services/ai/supervision-notice.ts`
+manda nela, pelo número DO GRUPO, um resumo curto (conversa, quem pediu, pedido, detalhes, link
+`WEB_ORIGIN/inbox/<id>`) gravado como mensagem de saída daquele grupo. Dois gatilhos: a ferramenta
+`forward_request` (capacidade `forward_requests`, desligada por padrão), que grava a nota interna na
+conversa do cliente, avisa o grupo e **não encerra a IA** (o grupo do cliente é fixo, e ela segue
+respondendo as outras dúvidas); e toda transferência (`transferToHuman`), que já fazia a nota e agora
+também avisa. Regras: só grupo da própria organização (a rota de gravação do agente e o envio conferem);
+a lista do seletor (`GET /ai/options`, campo `supervisionGroups`) sai do `conversationScope` de quem
+configura; o aviso nunca lança nem barra o atendimento; sem grupo configurado a ferramenta nem é
+oferecida. O grupo só aparece no seletor depois que recebeu ao menos uma mensagem no AZVCHAT.
+
 **Saldo ESTIMADO do crédito** (`services/ai/balance.ts`, card no topo da aba Visão geral).
 A OpenAI não tem consulta de saldo pré-pago para chave de API (o `fetchBilling` só dá custo
 faturado, e só com Admin key), então o saldo é uma CONTA: o último "saldo informado" que o

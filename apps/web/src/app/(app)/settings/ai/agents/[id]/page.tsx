@@ -62,6 +62,7 @@ export default function AgentPage() {
   const [saved, setSaved] = useState<AiAgentInput>(NEW_INPUT);
   const [allDepartments, setAllDepartments] = useState<DepartmentDto[]>([]);
   const [users, setUsers] = useState<UserDirectoryDto[]>([]);
+  const [supervisionGroups, setSupervisionGroups] = useState<AgentFormOptions["supervisionGroups"]>([]);
   const [knowledge, setKnowledge] = useState<AiKnowledgeSourceDto[]>([]);
   const [models, setModels] = useState<AiModelDto[]>([]);
   const [defaultModel, setDefaultModel] = useState<string | null>(null);
@@ -81,6 +82,7 @@ export default function AgentPage() {
       ]);
       setAllDepartments(departmentData.departments);
       setUsers(optionData.users);
+      setSupervisionGroups(optionData.supervisionGroups ?? []);
       setKnowledge(knowledgeData);
       if (user?.role === "admin") {
         const modelData = await aiApi.models("openai").catch(() => null);
@@ -174,6 +176,7 @@ export default function AgentPage() {
     departments: myDepartments,
     allDepartments,
     users,
+    supervisionGroups,
     knowledge,
     models,
     defaultModel,

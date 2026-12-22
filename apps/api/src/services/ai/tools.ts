@@ -29,6 +29,8 @@ export interface ToolContext {
    * ferramenta.
    */
   canReact?: boolean;
+  /** Há grupo da supervisão configurado para receber a solicitação passada. */
+  canForward?: boolean;
 }
 
 function definition(
@@ -190,6 +192,20 @@ export function buildToolDefinitions(config: AiAgentConfig, context: ToolContext
           summary: { type: "string", description: "Resumo do que foi conversado, para o atendente continuar sem perguntar tudo de novo" },
         },
         ["reason", "subject", "need", "summary"],
+      ),
+    );
+  }
+  if (allow("forward_request") && context.canForward) {
+    tools.push(
+      definition(
+        "forward_request",
+        "Passa à supervisão uma SOLICITAÇÃO do cliente que depende de tarefa da equipe (admissão, férias, nota fiscal, alteração, documento a emitir, retorno sobre um caso). Resume o que o cliente de fato quer, manda o resumo para a equipe e você CONTINUA atendendo. Use uma vez por pedido. Depois confirme ao cliente que a equipe vai cuidar e retorna por aqui, sem protocolo.",
+        {
+          request: { type: "string", description: "O que o cliente quer, em uma ou duas frases claras" },
+          details: { type: "string", description: "Detalhes que a equipe precisa: nomes, datas, competência, o que o cliente já mandou e o que ainda falta" },
+          requester: { type: "string", description: "Nome de quem pediu, se souber" },
+        },
+        ["request", "details"],
       ),
     );
   }
