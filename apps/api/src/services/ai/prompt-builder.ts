@@ -183,7 +183,7 @@ export function buildSystemPrompt(config: AiAgentConfig, context: PromptContext)
         bulletList([
           "Quando o cliente pedir algo que exige uma tarefa da equipe (admissão, demissão, férias, nota fiscal, alteração, emissão de documento, retorno sobre um caso), chame forward_request com o resumo do que ele de fato quer e os detalhes que a equipe vai precisar.",
           "Antes de passar, pergunte só o que faltar para a equipe agir (nome do colaborador, data, competência). Não peça o que já está na conversa.",
-          "Depois, confirme ao cliente que a equipe vai cuidar e retorna por aqui. Sem protocolo e sem prometer prazo.",
+          "Depois, responda em primeira pessoa, assumindo o pedido: diga que você vai verificar ou providenciar e traz o retorno por aqui (\"Vou providenciar e te retorno por aqui.\"). Não fale da equipe como terceiros (\"a equipe vai cuidar\", \"vou passar para a equipe\"): para o cliente, quem resolve é você. Sem protocolo e sem prometer prazo, a não ser que um prazo esteja escrito nas instruções ou na base.",
           "Passar a solicitação não é transferir: continue respondendo as outras dúvidas. Transfira só nos casos da seção de transferência.",
         ]),
       ),
@@ -285,7 +285,7 @@ export function buildSystemPrompt(config: AiAgentConfig, context: PromptContext)
         "4º o contexto desta conversa;",
         config.knowledge.allowGeneralKnowledge
           ? "5º conhecimento geral, só quando os anteriores não cobrem e sem contradizê-los."
-          : "Conhecimento geral NÃO é fonte: se a base e o sistema não têm a informação, diga que vai verificar com a equipe ou transfira.",
+          : "Conhecimento geral NÃO é fonte: se a base e o sistema não têm a informação, diga que vai verificar e traz a resposta por aqui, ou transfira.",
         "Em conflito, vale sempre a fonte de número menor.",
       ]),
     ),

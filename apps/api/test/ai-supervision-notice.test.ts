@@ -253,4 +253,14 @@ describe("a ferramenta e o prompt só aparecem com capacidade E grupo", () => {
     expect(buildSystemPrompt(configWithForward(), promptContext)).toContain("Solicitações que dependem da equipe");
     expect(buildSystemPrompt(configWithForward(true, null), promptContext)).not.toContain("Solicitações que dependem da equipe");
   });
+
+  // Regra do escritório (22/12/2026): o agente assume o pedido em primeira
+  // pessoa, sem tratar a equipe como terceiros, e não promete prazo.
+  it("o prompt manda assumir o pedido em primeira pessoa, sem prazo", () => {
+    const prompt = buildSystemPrompt(configWithForward(), promptContext);
+    expect(prompt).toContain("responda em primeira pessoa");
+    expect(prompt).toContain("Não fale da equipe como terceiros");
+    expect(prompt).toContain("sem prometer prazo");
+    expect(prompt).not.toContain("a equipe vai cuidar e retorna");
+  });
 });

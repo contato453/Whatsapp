@@ -290,8 +290,8 @@ export async function executeTool(
       return done(
         name,
         notice === "sent" || notice === "simulated"
-          ? "Solicitação registrada e enviada à supervisão. Confirme ao cliente, com naturalidade e sem protocolo, que a equipe vai cuidar e retorna por aqui. Continue atendendo as outras dúvidas normalmente; não transfira por causa deste pedido."
-          : "Solicitação registrada na nota interna, mas o aviso ao grupo da supervisão não saiu. Confirme ao cliente que a equipe vai verificar e retorna por aqui, e continue atendendo.",
+          ? "Solicitação registrada e enviada à supervisão. Confirme ao cliente em primeira pessoa, com naturalidade, que você vai providenciar e traz o retorno por aqui. Não cite a equipe, sem protocolo e sem prometer prazo. Continue atendendo as outras dúvidas normalmente; não transfira por causa deste pedido."
+          : "Solicitação registrada na nota interna, mas o aviso ao grupo da supervisão não saiu. Confirme ao cliente em primeira pessoa que você vai verificar e traz o retorno por aqui, sem citar a equipe e sem prometer prazo, e continue atendendo.",
       );
     }
 
