@@ -229,6 +229,35 @@ export class AiRuntime {
     });
   }
 
+  /**
+   * Alguém da equipe respondeu DIRETO NO APARELHO onde está o chip, pelo
+   * aplicativo do WhatsApp: a mensagem chega como de saída, mas não saiu do
+   * AZVCHAT nem da IA (quem confere é `lib/own-sends.ts`). É a mesma pessoa
+   * assumindo que o envio pelo composer já trata, só que por outro caminho,
+   * então a regra é a mesma: a IA para na hora, o turno que esperava o
+   * debounce é descartado, e ela só volta com a conversa concluída ou por
+   * "Devolver para IA". Não se sabe quem digitou (o aparelho é da equipe
+   * toda), então a sessão termina sem autor. Nunca lança.
+   */
+  async onOwnDeviceMessage(input: { organizationId: string; conversationId: string }): Promise<void> {
+    const pending = this.timers.get(input.conversationId);
+    if (pending) {
+      clearTimeout(pending);
+      this.timers.delete(input.conversationId);
+    }
+    const stopped = await interruptAiSessionForHuman(this.deps, {
+      organizationId: input.organizationId,
+      conversationId: input.conversationId,
+      userId: null,
+      userName: "a equipe, pelo aparelho do número",
+    });
+    this.deps.logger.info({
+      event: "ai_own_device_message",
+      conversationId: input.conversationId,
+      sessionStopped: stopped,
+    });
+  }
+
   /** Fila por conversa: um turno de cada vez, sempre. */
   private enqueue(conversationId: string, work: () => Promise<void>): Promise<void> {
     const previous = this.chains.get(conversationId) ?? Promise.resolve();

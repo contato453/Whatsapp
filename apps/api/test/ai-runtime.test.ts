@@ -1476,3 +1476,53 @@ describe("AiRuntime — equipe respondendo pelo celular", () => {
     expect(messages.at(-1)).toMatchObject({ role: "user", content: "Oi Ana, obrigado" });
   });
 });
+
+/**
+ * Equipe respondendo DIRETO NO APARELHO onde está o chip. A mensagem chega
+ * como de saída, e o instance-manager (com `lib/own-sends.ts`) separa isso do
+ * eco do que o AZVCHAT mandou; aqui fica fixado o que o motor faz com ela.
+ */
+describe("AiRuntime — equipe respondendo pelo aparelho do chip", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("para a sessão ativa sem autor, e ela não volta sozinha", async () => {
+    const s = scenario({ config: (config) => void (config.identity.sendGreeting = false) });
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Primeira resposta.")], []));
+    const first = inbound(s.db, s.conversationId, "Oi");
+    await settle(s.runtime, s, first.id as string);
+    expect(s.db.rows("aiSession")[0]?.status).toBe("active");
+
+    await s.runtime.onOwnDeviceMessage({ organizationId: ORG, conversationId: s.conversationId });
+    const session = s.db.rows("aiSession")[0];
+    expect(session?.status).toBe("stopped");
+    expect(session?.endReason).toBe("human_takeover");
+    expect(session?.endedByUserId ?? null).toBeNull();
+
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Não pode sair.")], []));
+    const second = inbound(s.db, s.conversationId, "E aí?");
+    await settle(s.runtime, s, second.id as string);
+    expect(s.sent.map((m) => m.text)).toEqual(["Primeira resposta."]);
+  });
+
+  it("descarta o turno que esperava o debounce", async () => {
+    const s = scenario({ config: (config) => void (config.identity.sendGreeting = false) });
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Não pode sair.")], calls));
+    const question = inbound(s.db, s.conversationId, "Qual o prazo da guia?");
+    s.runtime.onInboundMessage({ organizationId: ORG, conversationId: s.conversationId, messageId: question.id as string });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await s.runtime.onOwnDeviceMessage({ organizationId: ORG, conversationId: s.conversationId });
+    await vi.advanceTimersByTimeAsync(3_000);
+    await vi.runAllTimersAsync();
+
+    expect(s.sent).toHaveLength(0);
+    expect(s.db.rows("aiSession")).toHaveLength(0);
+    expect(calls.filter((c) => c.url.endsWith("/chat/completions"))).toHaveLength(0);
+  });
+});
