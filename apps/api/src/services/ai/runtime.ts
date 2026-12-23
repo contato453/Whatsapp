@@ -19,6 +19,7 @@ import {
   type AiTestResultDto,
   type AiUsageOutcome,
   readAiAttachmentInsight,
+  readTeamMemberMark,
 } from "@azvchat/shared";
 import type { Server } from "socket.io";
 import type { Logger } from "pino";
@@ -52,6 +53,7 @@ import { AiProviderError, type AiChatMessage, type AiToolCall } from "./provider
 import {
   emitAiSession,
   endAiSession,
+  interruptAiSessionForHuman,
   readSessionState,
   type AiSessionState,
 } from "./session.js";
@@ -188,6 +190,43 @@ export class AiRuntime {
         this.enqueue(input.conversationId, () => this.handleInbound(input.organizationId, input.conversationId));
       }, DEBOUNCE_MS),
     );
+  }
+
+  /**
+   * Alguém da EQUIPE escreveu na conversa pelo próprio celular (o WhatsApp
+   * pessoal do cadastro bateu com o remetente). Para a IA na hora, como se a
+   * pessoa tivesse respondido pelo AZVCHAT, e descarta o turno que estava
+   * esperando o debounce: a pergunta do cliente que chegou segundos antes já
+   * está sendo respondida por gente, e a IA começar uma sessão por cima dela
+   * é exatamente a conversa dupla que isto veio impedir.
+   *
+   * A sessão encerrada não volta sozinha (mesma regra de "humano assumiu"):
+   * só depois de a conversa ser concluída, ou por "Devolver para IA". Nunca
+   * lança.
+   */
+  async onTeamMemberMessage(input: {
+    organizationId: string;
+    conversationId: string;
+    userId: string;
+    userName: string;
+  }): Promise<void> {
+    const pending = this.timers.get(input.conversationId);
+    if (pending) {
+      clearTimeout(pending);
+      this.timers.delete(input.conversationId);
+    }
+    const stopped = await interruptAiSessionForHuman(this.deps, {
+      organizationId: input.organizationId,
+      conversationId: input.conversationId,
+      userId: input.userId,
+      userName: input.userName,
+    });
+    this.deps.logger.info({
+      event: "ai_team_member_message",
+      conversationId: input.conversationId,
+      userId: input.userId,
+      sessionStopped: stopped,
+    });
   }
 
   /** Fila por conversa: um turno de cada vez, sempre. */
@@ -877,12 +916,21 @@ export class AiRuntime {
       new Set(newInbound.map((message) => message.id)),
       speakerOf,
     );
-    const newTurns: AiChatMessage[] = heardInbound.map((message, index) => ({
-      role: "user",
+    const newTurns: AiChatMessage[] = heardInbound.map((message, index) => {
       // `ensureAttachmentInsights` devolve a mesma lista, na mesma ordem: o
       // remetente sai da mensagem original.
-      content: withSpeaker(messageText(message), speakers ? speakerOf(newInbound[index] ?? newestInbound) : null, !!speakers),
-    }));
+      const original = newInbound[index] ?? newestInbound;
+      // Recebida, mas escrita por alguém da equipe pelo celular: é fala de
+      // atendente, e o modelo não pode lê-la como pergunta do cliente.
+      const teamMember = readTeamMemberMark(original.metadata);
+      if (teamMember) {
+        return { role: "assistant", content: `[Mensagem de um atendente humano (${teamMember.name})] ${messageText(message)}` };
+      }
+      return {
+        role: "user",
+        content: withSpeaker(messageText(message), speakers ? speakerOf(original) : null, !!speakers),
+      };
+    });
     const lastSpeaker = speakers ? speakerOf(newestInbound) : null;
     const knowledge = retrieveKnowledge(
       [...env.knowledgeSources, ...(config.knowledge.includeQuickReplies ? env.quickReplies : [])],
@@ -1279,6 +1327,15 @@ export class AiRuntime {
     });
     return rows.filter((row) => !exclude.has(row.id)).slice(0, limit).reverse().map((row) => {
       const text = messageText(row);
+      // Mensagem RECEBIDA que veio do celular de alguém da equipe: no
+      // WhatsApp ela é igual à do cliente, mas quem falou foi um atendente.
+      const teamMember = row.direction === "inbound" ? readTeamMemberMark(row.metadata) : null;
+      if (teamMember) {
+        return {
+          role: "assistant" as const,
+          content: `[Mensagem de um atendente humano (${teamMember.name})] ${text}`,
+        };
+      }
       if (row.direction === "inbound") {
         const speaker = speakerOf(row);
         return { role: "user" as const, content: speaker ? `[${speaker}] ${text}` : text };

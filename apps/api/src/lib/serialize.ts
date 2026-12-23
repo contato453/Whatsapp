@@ -63,6 +63,9 @@ export function serializeUser(user: User) {
     // A chave do arquivo nunca sai da API; a imagem vem por /users/:id/avatar.
     hasAvatar: user.avatarUrl != null,
     signMessages: user.signMessages,
+    // WhatsApp pessoal: só para o próprio dono e para o admin (nunca no
+    // diretório que circula entre colegas).
+    whatsappPhone: user.whatsappPhone,
     // Preferência pessoal, só do próprio dono: fica fora de
     // serializeUserDirectory, que é o usuário visto por terceiros.
     notificationSound: user.notificationSound,

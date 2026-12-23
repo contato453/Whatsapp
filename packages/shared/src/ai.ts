@@ -1134,6 +1134,34 @@ export function isAiMessage(metadata: unknown): metadata is AiMessageOriginMetad
   );
 }
 
+/**
+ * `Message.metadata.teamMember` da mensagem RECEBIDA que veio do celular de
+ * alguém da equipe (o WhatsApp pessoal cadastrado no usuário). No WhatsApp ela
+ * chega igual à do cliente; a marca é o que faz a IA lê-la como fala de um
+ * atendente, e não do cliente, no histórico dos turnos seguintes.
+ */
+export const TEAM_MEMBER_METADATA_KEY = "teamMember";
+
+export interface TeamMemberMessageMark {
+  userId: string;
+  name: string;
+}
+
+export function readTeamMemberMark(metadata: unknown): TeamMemberMessageMark | null {
+  if (typeof metadata !== "object" || metadata === null) return null;
+  const mark = (metadata as Record<string, unknown>)[TEAM_MEMBER_METADATA_KEY];
+  if (typeof mark !== "object" || mark === null) return null;
+  const { userId, name } = mark as { userId?: unknown; name?: unknown };
+  if (typeof userId !== "string" || typeof name !== "string") return null;
+  return { userId, name };
+}
+
+/** Grava a marca preservando o resto do objeto (menções, transcrição...). */
+export function withTeamMemberMark(metadata: unknown, mark: TeamMemberMessageMark): Record<string, unknown> {
+  const base = typeof metadata === "object" && metadata !== null && !Array.isArray(metadata) ? (metadata as Record<string, unknown>) : {};
+  return { ...base, [TEAM_MEMBER_METADATA_KEY]: mark };
+}
+
 // ---------------------------------------------------------------------------
 // Correção de resposta da IA (treino pela conversa)
 // ---------------------------------------------------------------------------

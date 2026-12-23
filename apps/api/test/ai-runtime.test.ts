@@ -1404,3 +1404,75 @@ describe("AiRuntime — tempo de resposta, digitando e reação", () => {
     expect(s.sent.map((m) => m.text)).toEqual(["Por nada!"]);
   });
 });
+
+/**
+ * Equipe respondendo pelo PRÓPRIO celular. No grupo do cliente a mensagem da
+ * atendente chega igual à do cliente (recebida), e a IA respondia por cima.
+ * O instance-manager reconhece o WhatsApp pessoal e chama
+ * `onTeamMemberMessage`; aqui fica fixado o que isso faz no motor.
+ */
+describe("AiRuntime — equipe respondendo pelo celular", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("para a sessão ativa, como se a pessoa tivesse respondido pelo AZVCHAT, e ela não volta sozinha", async () => {
+    const s = scenario({ config: (config) => void (config.identity.sendGreeting = false) });
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Primeira resposta.")], []));
+    const first = inbound(s.db, s.conversationId, "Oi");
+    await settle(s.runtime, s, first.id as string);
+    expect(s.db.rows("aiSession")[0]?.status).toBe("active");
+
+    await s.runtime.onTeamMemberMessage({ organizationId: ORG, conversationId: s.conversationId, userId: "user-1", userName: "Ana" });
+    const session = s.db.rows("aiSession")[0];
+    expect(session?.status).toBe("stopped");
+    expect(session?.endReason).toBe("human_takeover");
+
+    // O cliente escreve de novo: a IA não reabre sessão por cima da atendente.
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Não pode sair.")], calls));
+    const second = inbound(s.db, s.conversationId, "E aí?");
+    await settle(s.runtime, s, second.id as string);
+    expect(s.sent.map((m) => m.text)).toEqual(["Primeira resposta."]);
+    expect(s.db.rows("aiSession")).toHaveLength(1);
+  });
+
+  it("descarta o turno que esperava o debounce: a pergunta já está com gente", async () => {
+    const s = scenario({ config: (config) => void (config.identity.sendGreeting = false) });
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Não pode sair.")], calls));
+    const question = inbound(s.db, s.conversationId, "Qual o prazo da guia?");
+    s.runtime.onInboundMessage({ organizationId: ORG, conversationId: s.conversationId, messageId: question.id as string });
+    // A atendente responde do celular antes de a IA começar.
+    await vi.advanceTimersByTimeAsync(1_000);
+    await s.runtime.onTeamMemberMessage({ organizationId: ORG, conversationId: s.conversationId, userId: "user-1", userName: "Ana" });
+    await vi.advanceTimersByTimeAsync(3_000);
+    await vi.runAllTimersAsync();
+
+    expect(s.sent).toHaveLength(0);
+    expect(s.db.rows("aiSession")).toHaveLength(0);
+    expect(calls.filter((c) => c.url.endsWith("/chat/completions"))).toHaveLength(0);
+  });
+
+  it("no histórico, a mensagem marcada da equipe vai como fala de atendente, não do cliente", async () => {
+    const s = scenario({ config: (config) => void (config.identity.sendGreeting = false) });
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Certo.")], calls));
+    const team = inbound(s.db, s.conversationId, "Oi, aqui é a Ana do escritório", new Date(Date.now() - 60_000));
+    team.metadata = { teamMember: { userId: "user-1", name: "Ana" } };
+    const client = inbound(s.db, s.conversationId, "Oi Ana, obrigado");
+    await settle(s.runtime, s, client.id as string);
+
+    const chatCall = calls.find((call) => call.url.endsWith("/chat/completions"));
+    const messages = chatCall?.body.messages as Array<{ role: string; content: string }>;
+    expect(messages).toContainEqual({
+      role: "assistant",
+      content: "[Mensagem de um atendente humano (Ana)] Oi, aqui é a Ana do escritório",
+    });
+    expect(messages.at(-1)).toMatchObject({ role: "user", content: "Oi Ana, obrigado" });
+  });
+});

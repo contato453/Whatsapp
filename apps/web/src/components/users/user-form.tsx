@@ -1,6 +1,6 @@
 "use client";
 
-import { USER_ROLES, USER_ROLE_LABELS } from "@azvchat/shared";
+import { USER_ROLES, USER_ROLE_LABELS, maskBrazilNationalPhone } from "@azvchat/shared";
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Building2, Save, Smartphone, UserRound } from "lucide-react";
@@ -25,6 +25,8 @@ interface UserForm {
   role: string;
   status: "active" | "inactive";
   signMessages: boolean;
+  /** Só o nacional, com máscara: o 55 fica fora do campo. */
+  whatsappPhone: string;
   instanceIds: string[];
   departmentIds: string[];
 }
@@ -36,6 +38,7 @@ const EMPTY_FORM: UserForm = {
   role: "agent",
   status: "active",
   signMessages: false,
+  whatsappPhone: "",
   instanceIds: [],
   departmentIds: [],
 };
@@ -48,9 +51,16 @@ function formFromUser(user: UserWithAccessDto): UserForm {
     role: user.role,
     status: user.status,
     signMessages: user.signMessages,
+    whatsappPhone: user.whatsappPhone ? maskBrazilNationalPhone(user.whatsappPhone.replace(/^55/, "")) : "",
     instanceIds: user.whatsappInstanceIds,
     departmentIds: user.departmentIds,
   };
+}
+
+/** O campo guarda o nacional com máscara; a API recebe só os dígitos, com o 55. */
+function phoneForApi(masked: string): string | null {
+  const digits = masked.replace(/\D/g, "");
+  return digits ? `55${digits}` : null;
 }
 
 export function UserFormPage({ userId }: { userId?: string }) {
@@ -132,6 +142,7 @@ export function UserFormPage({ userId }: { userId?: string }) {
           ...(form.password ? { password: form.password } : {}),
           ...(editingSelf ? {} : { role: form.role, status: form.status }),
           signMessages: form.signMessages,
+          whatsappPhone: phoneForApi(form.whatsappPhone),
           whatsappInstanceIds: selectedInstanceIds(),
           departmentIds: selectedDepartmentIds(),
         });
@@ -142,6 +153,7 @@ export function UserFormPage({ userId }: { userId?: string }) {
           password: form.password,
           role: form.role,
           signMessages: form.signMessages,
+          whatsappPhone: phoneForApi(form.whatsappPhone),
           whatsappInstanceIds: selectedInstanceIds(),
           departmentIds: selectedDepartmentIds(),
         });
@@ -254,6 +266,21 @@ export function UserFormPage({ userId }: { userId?: string }) {
               </span>
             </span>
           </label>
+
+          <Field label="WhatsApp pessoal (opcional)">
+            <Input
+              inputMode="tel"
+              placeholder="(21) 99999-8888"
+              value={form.whatsappPhone}
+              onChange={(event) =>
+                setForm({ ...form, whatsappPhone: maskBrazilNationalPhone(event.target.value) })
+              }
+            />
+            <span className="mt-1 block text-xs text-slate-400">
+              O número do celular da pessoa. Quando ela responder um cliente por esse celular, a IA
+              entende que alguém da equipe assumiu e para de responder naquela conversa.
+            </span>
+          </Field>
         </Card>
 
         <Card className="space-y-4 p-5">

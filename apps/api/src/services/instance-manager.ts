@@ -10,6 +10,7 @@ import {
   RealtimeEvents,
   messageSideEffectsAllowed,
   readMessageSecret,
+  withTeamMemberMark,
   type CallEvent,
   type CallIncomingPayload,
   type NormalizedMessage,
@@ -28,6 +29,7 @@ import { pinnedItemsIfMessagePinned, unpinMessageIfPinned } from "../lib/pinned-
 import { extensionFromMime, type MediaStorage } from "../lib/media-storage.js";
 import { handleInboundMessage, handleOutboundMessage } from "../lib/follow-up-engine.js";
 import { handleBroadcastInbound } from "../lib/broadcast.js";
+import { findTeamMemberByPhone, type TeamMember } from "../lib/team-phone.js";
 import type { MessageIngestService } from "./message-ingest.js";
 import type { AuditService } from "../modules/audit/service.js";
 import type { AutomationEngine } from "./automation/engine.js";
@@ -124,7 +126,16 @@ export class InstanceManager {
      * da publicação em tempo real: a mensagem já está no banco e na tela
      * antes de qualquer agente pensar em responder.
      */
-    private readonly aiRuntime?: { onInboundMessage(input: { organizationId: string; conversationId: string; messageId: string }): void },
+    private readonly aiRuntime?: {
+      onInboundMessage(input: { organizationId: string; conversationId: string; messageId: string }): void;
+      /** Alguém da equipe escreveu pelo celular: a IA para (ver `lib/team-phone.ts`). */
+      onTeamMemberMessage?(input: {
+        organizationId: string;
+        conversationId: string;
+        userId: string;
+        userName: string;
+      }): Promise<void>;
+    },
     /**
      * Motor dos disparos em massa. Opcional pelo mesmo motivo do `aiRuntime`
      * (testes que sobem o instance-manager sem ele). A ingestão NÃO sabe o
@@ -1070,10 +1081,53 @@ export class InstanceManager {
             });
           }
 
+          // Mensagem RECEBIDA que veio do celular de alguém da EQUIPE (o
+          // WhatsApp pessoal do cadastro bateu com o remetente): no WhatsApp
+          // ela é igual à do cliente, e a IA respondia por cima da atendente.
+          // Aqui ela vira o que é — gente assumindo — e não turno de IA. A
+          // marca na mensagem é o que faz o histórico dos turnos seguintes
+          // lê-la como fala de atendente. Falhar aqui nunca derruba a
+          // mensagem, que já está no banco e na tela.
+          let teamMember: TeamMember | null = null;
+          if (persisted.direction === "inbound" && !grupoDaMaya) {
+            try {
+              teamMember = await findTeamMemberByPhone(
+                this.prisma,
+                organizationId,
+                persisted.senderPhone ?? message.senderPhone ?? message.senderExternalId ?? null,
+              );
+              if (teamMember) {
+                await this.prisma.message.update({
+                  where: { id: persisted.id },
+                  data: {
+                    metadata: withTeamMemberMark(persisted.metadata, {
+                      userId: teamMember.id,
+                      name: teamMember.name,
+                    }) as Prisma.InputJsonValue,
+                  },
+                });
+                if (!conversation.archivedAt) {
+                  await this.aiRuntime?.onTeamMemberMessage?.({
+                    organizationId,
+                    conversationId: conversation.id,
+                    userId: teamMember.id,
+                    userName: teamMember.name,
+                  });
+                }
+              }
+            } catch (err) {
+              this.logger.warn({
+                conversationId: conversation.id,
+                event: "team_member_message_hook_failed",
+                error: String(err),
+              });
+            }
+          }
+
           // Só mensagem RECEBIDA aciona a IA — o eco do que a equipe (ou a
-          // própria IA) enviou nunca vira turno. O motor tem fila e debounce
-          // próprios e nunca lança.
-          if (persisted.direction === "inbound" && !conversation.archivedAt && !grupoDaMaya) {
+          // própria IA) enviou nunca vira turno, e a da equipe pelo celular
+          // também não. O motor tem fila e debounce próprios e nunca lança.
+          if (persisted.direction === "inbound" && !teamMember && !conversation.archivedAt && !grupoDaMaya) {
             this.aiRuntime?.onInboundMessage({
               organizationId,
               conversationId: conversation.id,

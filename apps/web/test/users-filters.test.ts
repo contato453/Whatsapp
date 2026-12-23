@@ -38,6 +38,7 @@ function usuario(overrides: Partial<UserWithAccessDto> & { id: string }): UserWi
     role: "agent",
     status: "active",
     signMessages: false,
+    whatsappPhone: null,
     notificationSound: "sound_1",
     notificationVolume: "medium",
     hasAvatar: false,
