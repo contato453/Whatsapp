@@ -647,6 +647,9 @@ GET    /integrations/read/users                       (chave de LEITURA de máqu
 GET    /integrations/read/conversations?userId=&match=sent|assigned|any&from=&to=&page=&limit=
 GET    /integrations/read/conversations/:id/messages?from=&to=&page=&limit=
 GET    /integrations/read/ai-balance              (saldo estimado do crédito da IA)
+GET    /integrations/read/audios?from=&to=&page=&limit=   (inventário: duração, estado e preço por minuto)
+POST   /integrations/transcriptions   { messageIds (até 10), minBalanceUsd? }
+       (transcreve áudio antigo; exige a marca `canTranscribe` na chave. Ver a seção 27)
 
 GET    /ai/providers                 PUT /ai/providers/:provider   (admin; a chave sobe UMA vez,
 POST   /ai/providers/:provider/test  POST /ai/providers/:provider/disconnect   volta só o hint)
@@ -5173,6 +5176,14 @@ internet e sem usar o login de uma pessoa. Código:
   geral (`loadAiBalance`), em dólar, SEM os lançamentos (eles levam o nome de quem lançou). Existe
   para uma verificação agendada avisar o escritório quando o crédito chegar perto do fim; continua
   sendo estimativa, e a resposta diz isso (`estimated: true`).
+- **Transcrever áudio antigo é rota à parte** (`modules/integrations/transcription-api.ts`,
+  `POST /integrations/transcriptions`), porque GASTA o crédito da IA. Três travas no servidor: a
+  chave precisa de `ReadApiKey.canTranscribe` (nasce desligada; a migration
+  `20261224000000_read_api_key_transcribe` ligou só a do canal), o saldo estimado tem piso de
+  US$ 0,50 (`TRANSCRIPTION_BALANCE_FLOOR_USD`; quem chama só pode pedir folga maior, e sem saldo
+  informado ou sem preço do modelo a rota recusa) e o orçamento mensal bloqueado barra. Quem
+  transcreve é `ensureAttachmentInsights`, então o texto aparece na bolha da conversa e nunca é
+  pago duas vezes. `GET /integrations/read/audios` dá duração e preço ANTES de gastar.
 - **Autor de cada mensagem**: `atendente` (saída com `sentByUserId`), `contato`
   (entrada, com nome e telefone de quem escreveu, inclusive em grupo) e `sistema`
   (saída sem pessoa: automação, IA, integração, disparo; `origin` traz

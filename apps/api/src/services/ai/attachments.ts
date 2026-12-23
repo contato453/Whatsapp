@@ -473,7 +473,7 @@ async function chargeUsage(
 }
 
 /** Duração que o WhatsApp mandou, gravada pela ingestão. */
-function readDurationSeconds(metadata: unknown): number | null {
+export function readDurationSeconds(metadata: unknown): number | null {
   if (!metadata || typeof metadata !== "object") return null;
   const value = (metadata as Record<string, unknown>).durationSeconds;
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;

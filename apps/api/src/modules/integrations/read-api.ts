@@ -19,7 +19,8 @@ import { loadAiBalance } from "../../services/ai/balance.js";
  * 1. **Nada aqui escreve em dado de atendimento.** Só GET, e o único UPDATE é
  *    o contador de uso da própria chave. Ler não marca conversa como lida,
  *    não dispara automação e não pede transcrição (transcrever é chamada
- *    PAGA; áudio sem transcrição sai como tal).
+ *    PAGA; áudio sem transcrição sai como tal). Quem transcreve é outra rota,
+ *    em `transcription-api.ts`, atrás de uma marca própria na chave.
  * 2. **A chave é separada do `IntegrationToken`.** Aquele ENVIA, amarrado a um
  *    número; este LÊ a organização inteira. Uma tabela só deixaria um erro de
  *    configuração transformar leitura em envio, ou o contrário.
@@ -73,7 +74,7 @@ export function authenticateReadApiKey(deps: AppDeps) {
 /** Teto de requisições por minuto, por chave. */
 const READ_API_RATE_LIMIT_PER_MINUTE = 120;
 
-const dateParam = z
+export const dateParam = z
   .string()
   .refine((value) => !Number.isNaN(Date.parse(value)), "Data inválida (use ISO 8601)")
   .transform((value) => new Date(value));
@@ -100,14 +101,14 @@ const messagesQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(500).default(200),
 });
 
-function periodWhere(from?: Date, to?: Date): Prisma.DateTimeFilter | undefined {
+export function periodWhere(from?: Date, to?: Date): Prisma.DateTimeFilter | undefined {
   if (!from && !to) return undefined;
   return { ...(from ? { gte: from } : {}), ...(to ? { lt: to } : {}) };
 }
 
 type AuthorKind = "atendente" | "contato" | "sistema";
 
-function recordAccess(
+export function recordAccess(
   deps: AppDeps,
   request: FastifyRequest,
   route: string,
@@ -135,8 +136,9 @@ function recordAccess(
     });
 }
 
-export function registerReadApiRoutes(app: FastifyInstance, deps: AppDeps): void {
-  const routeOptions = {
+/** Autenticação e teto por chave, iguais em toda rota de `ReadApiKey`. */
+export function readApiRouteOptions(deps: AppDeps) {
+  return {
     preHandler: authenticateReadApiKey(deps),
     config: {
       rateLimit: {
@@ -149,6 +151,10 @@ export function registerReadApiRoutes(app: FastifyInstance, deps: AppDeps): void
       },
     },
   };
+}
+
+export function registerReadApiRoutes(app: FastifyInstance, deps: AppDeps): void {
+  const routeOptions = readApiRouteOptions(deps);
 
   // Quem é quem: sem isto não dá para achar o id da atendente pelo nome.
   // Só o diretório (nome, papel, status) — e-mail e acessos ficam de fora.
