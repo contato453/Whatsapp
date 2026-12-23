@@ -214,7 +214,7 @@ export async function endAiSession(
  */
 export async function interruptAiSessionForHuman(
   deps: { prisma: PrismaClient; io: Server; logger: Logger },
-  input: { organizationId: string; conversationId: string; userId: string; userName: string; reason?: AiSessionEndReason },
+  input: { organizationId: string; conversationId: string; userId: string | null; userName: string; reason?: AiSessionEndReason },
 ): Promise<boolean> {
   try {
     const session = await deps.prisma.aiSession.findFirst({

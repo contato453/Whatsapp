@@ -26,6 +26,7 @@ import { AiRuntime } from "./services/ai/runtime.js";
 import { MayaWhatsappService, mayaConfigFromEnv } from "./services/maya-whatsapp.js";
 import { createMayaAudioTranscriber } from "./services/maya-audio.js";
 import { loadConversationAccess } from "./lib/access.js";
+import { OwnSendTracker, trackOwnSends } from "./lib/own-sends.js";
 import type { AuthTokenPayload } from "./lib/auth.js";
 import type { AppDeps } from "./types.js";
 
@@ -98,6 +99,12 @@ async function main(): Promise<void> {
       proxyUrl: config.WHATSAPP_PROXY_URL,
     });
   }
+
+  // Todo envio passa pelo registro do que o próprio AZVCHAT mandou: é ele
+  // que separa a resposta digitada no aparelho do chip (que tira a IA da
+  // conversa) do eco das mensagens que saíram daqui. Ver `lib/own-sends.ts`.
+  const ownSends = new OwnSendTracker();
+  provider = trackOwnSends(provider, ownSends);
 
   // Container mutável: io e instanceManager dependem do servidor HTTP,
   // que só existe depois de buildApp. As rotas leem deps.* somente em
@@ -181,6 +188,7 @@ async function main(): Promise<void> {
     aiRuntime,
     broadcastWorker,
     maya,
+    ownSends,
   );
   instanceManager.wireProviderEvents();
   deps.instanceManager = instanceManager;

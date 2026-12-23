@@ -3812,8 +3812,8 @@ como `human_takeover` — a mesma regra do envio pelo AZVCHAT, então ela só vo
 concluída ou por "Devolver para IA". Essa mensagem nunca vira turno, e no histórico entra como
 fala de atendente ("[Mensagem de um atendente humano (Nome)]"), nunca como do cliente. Quem faz
 o papel de CLIENTE num teste não pode ter o próprio número cadastrado, senão a IA para na
-primeira mensagem. Fica de fora: o eco de mensagem enviada pelo aparelho do PRÓPRIO chip
-(saída) e os fluxos do construtor, que continuam vendo a mensagem da equipe como recebida.
+primeira mensagem. **Equipe pelo APARELHO DO CHIP** (`lib/own-sends.ts`): a resposta digitada no próprio aparelho onde está o chip chega como mensagem de SAÍDA nova, e também tira a IA (`AiRuntime.onOwnDeviceMessage`, `human_takeover` sem autor). O risco é confundi-la com o eco do que o próprio AZVCHAT mandou e a IA parar a cada resposta dela, então todo envio (`sendText`, `sendMedia`, `sendPoll`) passa por `trackOwnSends`, que guarda por 10 min o id devolvido e conta o envio em andamento por conversa; eco que chega antes de o envio terminar espera ele terminar para ser julgado. Ligação, mensagem histórica, conversa arquivada e o grupo da Maya ficam de fora. O registro é em memória (API em instância única). Os fluxos do construtor continuam sem reagir a nenhuma das duas formas de a equipe responder pelo WhatsApp (a do celular pessoal chega a eles como
+recebida).
 
 **DESLIGAR ALCANÇA A CONVERSA QUE JÁ ESTÁ SENDO ATENDIDA.** É a armadilha desta seção,
 e ela já mordeu em produção: `handleInbound` carrega a sessão ativa **antes** de perguntar

@@ -135,6 +135,8 @@ export class InstanceManager {
         userId: string;
         userName: string;
       }): Promise<void>;
+      /** A equipe respondeu pelo aparelho do próprio chip: a IA para (ver `lib/own-sends.ts`). */
+      onOwnDeviceMessage?(input: { organizationId: string; conversationId: string }): Promise<void>;
     },
     /**
      * Motor dos disparos em massa. Opcional pelo mesmo motivo do `aiRuntime`
@@ -181,6 +183,16 @@ export class InstanceManager {
           metadata: unknown;
         } | null;
       }): void;
+    },
+    /**
+     * Registro do que o próprio AZVCHAT acabou de enviar (`lib/own-sends.ts`).
+     * Sem ele, mensagem de saída que chega pelo recebimento não para a IA:
+     * não haveria como separar a resposta digitada no aparelho do chip do
+     * eco do que a própria IA mandou, e errar para o lado de parar
+     * derrubaria a IA a cada resposta dela.
+     */
+    private readonly ownSends?: {
+      isOwnSend(instanceId: string, chatId: string, externalMessageId: string): Promise<boolean>;
     },
   ) {}
 
@@ -1122,6 +1134,44 @@ export class InstanceManager {
                 error: String(err),
               });
             }
+          }
+
+          // Mensagem de SAÍDA nova que chegou pelo recebimento: ou alguém da
+          // equipe respondeu direto no aparelho onde está o chip, ou é o eco
+          // de algo que o AZVCHAT mandou e ainda não terminou de gravar. Só
+          // a primeira tira a IA da conversa, como a resposta pelo composer
+          // tira. Ligação não conta (é registro de chamada, não resposta), e
+          // a decisão roda em paralelo porque pode esperar o envio em
+          // andamento terminar: a publicação acima não espera por ela.
+          if (
+            persisted.direction === "outbound" &&
+            persisted.type !== "call" &&
+            persisted.externalMessageId &&
+            !conversation.archivedAt &&
+            !grupoDaMaya &&
+            this.ownSends &&
+            this.aiRuntime?.onOwnDeviceMessage
+          ) {
+            const ownSends = this.ownSends;
+            const onOwnDeviceMessage = this.aiRuntime.onOwnDeviceMessage.bind(this.aiRuntime);
+            const externalMessageId = persisted.externalMessageId;
+            void (async () => {
+              try {
+                const ours = await ownSends.isOwnSend(
+                  conversation.whatsappInstanceId,
+                  conversation.externalChatId,
+                  externalMessageId,
+                );
+                if (ours) return;
+                await onOwnDeviceMessage({ organizationId, conversationId: conversation.id });
+              } catch (err) {
+                this.logger.warn({
+                  conversationId: conversation.id,
+                  event: "own_device_message_hook_failed",
+                  error: String(err),
+                });
+              }
+            })();
           }
 
           // Só mensagem RECEBIDA aciona a IA — o eco do que a equipe (ou a
