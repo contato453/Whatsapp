@@ -1472,6 +1472,10 @@ model ReadApiKey {
   tokenHash      String    @unique
   /// Revogar é desativar, nunca apagar.
   active         Boolean   @default(true)
+  /// A chave pode PEDIR transcrição de áudio (`POST /integrations/transcriptions`).
+  /// Separada da leitura porque transcrever gasta o crédito da IA: ler tudo não
+  /// pode virar, por descuido, poder gastar.
+  canTranscribe  Boolean   @default(false)
   lastUsedAt     DateTime?
   usageCount     Int       @default(0)
   createdAt      DateTime  @default(now())
