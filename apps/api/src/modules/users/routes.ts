@@ -6,6 +6,7 @@ import { authenticate, requireRole } from "../../lib/auth.js";
 import { loadPermissions } from "../../lib/permissions.js";
 import { AppError, ForbiddenError, NotFoundError } from "../../lib/errors.js";
 import { serializeUserDirectory, serializeUserWithAccess } from "../../lib/serialize.js";
+import { assertTeamPhoneAvailable, normalizeTeamPhoneInput } from "../../lib/team-phone.js";
 import { disconnectUser } from "../../realtime/socket.js";
 import type { AppDeps } from "../../types.js";
 
@@ -21,6 +22,8 @@ const createUserSchema = z.object({
   role: z.enum(USER_ROLES).default("agent"),
   /** Prefixa as mensagens enviadas com o nome do atendente */
   signMessages: z.boolean().optional(),
+  /** WhatsApp pessoal: a IA reconhece a equipe que responde pelo celular */
+  whatsappPhone: z.string().max(40).nullable().optional(),
   whatsappInstanceIds: instanceIdsSchema.optional(),
   departmentIds: departmentIdsSchema.optional(),
 });
@@ -32,6 +35,7 @@ const updateUserSchema = z.object({
   role: z.enum(USER_ROLES).optional(),
   status: z.enum(["active", "inactive"]).optional(),
   signMessages: z.boolean().optional(),
+  whatsappPhone: z.string().max(40).nullable().optional(),
   whatsappInstanceIds: instanceIdsSchema.optional(),
   departmentIds: departmentIdsSchema.optional(),
 });
@@ -121,6 +125,8 @@ export async function userRoutes(app: FastifyInstance, deps: AppDeps): Promise<v
       assertInstancesInOrg(body.whatsappInstanceIds ?? [], request.user.organizationId),
       assertDepartmentsInOrg(body.departmentIds ?? [], request.user.organizationId),
     ]);
+    const whatsappPhone = normalizeTeamPhoneInput(body.whatsappPhone);
+    await assertTeamPhoneAvailable(deps.prisma, request.user.organizationId, whatsappPhone);
     const user = await deps.prisma.user.create({
       data: {
         organizationId: request.user.organizationId,
@@ -129,6 +135,7 @@ export async function userRoutes(app: FastifyInstance, deps: AppDeps): Promise<v
         passwordHash: await bcrypt.hash(body.password, 10),
         role: body.role,
         signMessages: body.signMessages ?? false,
+        whatsappPhone,
         whatsappAccess: {
           create: instanceIds.map((whatsappInstanceId) => ({ whatsappInstanceId })),
         },
@@ -212,6 +219,12 @@ export async function userRoutes(app: FastifyInstance, deps: AppDeps): Promise<v
       }
     }
 
+    const whatsappPhone =
+      body.whatsappPhone === undefined ? undefined : normalizeTeamPhoneInput(body.whatsappPhone);
+    if (whatsappPhone) {
+      await assertTeamPhoneAvailable(deps.prisma, request.user.organizationId, whatsappPhone, id);
+    }
+
     const instanceIds = body.whatsappInstanceIds
       ? await assertInstancesInOrg(body.whatsappInstanceIds, request.user.organizationId)
       : null;
@@ -284,6 +297,7 @@ export async function userRoutes(app: FastifyInstance, deps: AppDeps): Promise<v
           ...(body.role ? { role: body.role } : {}),
           ...(body.status ? { status: body.status } : {}),
           ...(body.signMessages === undefined ? {} : { signMessages: body.signMessages }),
+          ...(whatsappPhone === undefined ? {} : { whatsappPhone }),
           ...(body.password ? { passwordHash: await bcrypt.hash(body.password, 10) } : {}),
         },
         include: {
@@ -313,9 +327,12 @@ export async function userRoutes(app: FastifyInstance, deps: AppDeps): Promise<v
       action: "user.updated",
       entityType: "User",
       entityId: id,
-      ...(instanceIds || departmentIds || updated.role !== user.role
+      ...(instanceIds || departmentIds || updated.role !== user.role || updated.whatsappPhone !== user.whatsappPhone
         ? {
             metadata: {
+              // O número em si não vai para o registro: é dado pessoal, e o
+              // que a auditoria precisa responder é quem mexeu e quando.
+              ...(updated.whatsappPhone !== user.whatsappPhone ? { whatsappPhoneChanged: true } : {}),
               // Troca de papel registra o de antes e o de depois: promover a
               // Gerente dá acesso ao Quality, e isso precisa ter autor e data.
               ...(updated.role !== user.role

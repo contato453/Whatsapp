@@ -111,6 +111,10 @@ snake_case e id `uuid`.
   `NOTIFICATION_SOUND_LABELS`, `NOTIFICATION_SOUND_DESCRIPTIONS`, `NOTIFICATION_VOLUMES`,
   `NOTIFICATION_VOLUME_LABELS`). Os três sons são sintetizados com Web Audio em
   `apps/web/src/lib/notification-sound.ts` — **não há arquivo de áudio no repositório**.
+- `User.whatsappPhone` — WhatsApp PESSOAL da pessoa ("55" + DDD + número, opcional,
+  único na organização). Existe só para a IA reconhecer a equipe que responde pelo
+  próprio celular (ver "Equipe pelo celular" na seção 20). Sai em `serializeUser`
+  (dono e admin), nunca em `serializeUserDirectory`; a auditoria registra só que mudou.
 - `UserWhatsAppInstance` (N:N) — **quais números o usuário enxerga**.
 - `UserDepartment` (N:N) — **em quais departamentos o usuário atua**.
 - `Department` — `name` único na org, `color`, `defaultAssigneeId` (responsável padrão),
@@ -3797,6 +3801,19 @@ IA para na hora**: `interruptAiSessionForHuman`
 (`afterOutboundPersist` em `messages/routes.ts`), e o turno RELÊ a sessão antes de enviar —
 resposta gerada para sessão interrompida é descartada. "Devolver para IA" é ação explícita
 (`POST /conversations/:id/ai/resume`, chave própria) que reaproveita a memória.
+
+**Equipe pelo celular** (`lib/team-phone.ts`). No grupo do cliente, a atendente que responde
+pelo próprio celular chega como mensagem RECEBIDA, igual à do cliente, e a IA seguia falando
+por cima dela. Com o WhatsApp pessoal cadastrado no usuário (`User.whatsappPhone`, campo na
+tela de Usuários), o instance-manager reconhece o remetente (com e sem o nono dígito; LID nunca
+casa; só usuário ativo), grava `metadata.teamMember` na mensagem e chama
+`AiRuntime.onTeamMemberMessage`, que descarta o turno esperando o debounce e encerra a sessão
+como `human_takeover` — a mesma regra do envio pelo AZVCHAT, então ela só volta com a conversa
+concluída ou por "Devolver para IA". Essa mensagem nunca vira turno, e no histórico entra como
+fala de atendente ("[Mensagem de um atendente humano (Nome)]"), nunca como do cliente. Quem faz
+o papel de CLIENTE num teste não pode ter o próprio número cadastrado, senão a IA para na
+primeira mensagem. Fica de fora: o eco de mensagem enviada pelo aparelho do PRÓPRIO chip
+(saída) e os fluxos do construtor, que continuam vendo a mensagem da equipe como recebida.
 
 **DESLIGAR ALCANÇA A CONVERSA QUE JÁ ESTÁ SENDO ATENDIDA.** É a armadilha desta seção,
 e ela já mordeu em produção: `handleInbound` carrega a sessão ativa **antes** de perguntar
