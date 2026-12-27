@@ -4,6 +4,8 @@ import { Prisma } from "@azvchat/database";
 import {
   AI_AGENT_STATUSES,
   AI_BUDGET_POLICIES,
+  AI_TRANSCRIPTION_ENGINES,
+  type AiLocalTranscriptionStatusDto,
   AI_CREDIT_ENTRY_KINDS,
   AI_KNOWLEDGE_KINDS,
   AI_KNOWLEDGE_MAX_CHARS,
@@ -49,6 +51,10 @@ import { extractDocumentText, extractUrlText } from "../../services/ai/knowledge
 import { AiProviderError } from "../../services/ai/provider.js";
 import { endAiSession, loadLatestSession, serializeAiSession } from "../../services/ai/session.js";
 import { resolveTranscriptionModel } from "../../services/ai/attachments.js";
+import { getLocalTranscriber } from "../../services/ai/local-transcriber.js";
+
+/** Curto: é só para a tela saber se o serviço está de pé, não para transcrever. */
+const LOCAL_TRANSCRIPTION_HEALTH_TIMEOUT_MS = 2_000;
 import { periodRange } from "../dashboard/metrics.js";
 import type { AppDeps } from "../../types.js";
 import { aiCorrectionRoutes, clearCorrectionMarker } from "./corrections.js";
@@ -315,8 +321,22 @@ export async function aiRoutes(app: FastifyInstance, deps: AppDeps): Promise<voi
       transcribeAudio: view.transcribeAudio,
       transcriptionModel: resolveTranscriptionModel(view.transcriptionModel),
       describeImages: view.describeImages,
+      transcriptionEngine: view.transcriptionEngine,
+      localTranscription: await localTranscriptionStatus(),
       updatedAt: row?.updatedAt.toISOString() ?? null,
     };
+  }
+
+  /**
+   * O Whisper do servidor está declarado e respondendo? Consulta curta e ao
+   * vivo, para a tela não oferecer como disponível um serviço fora do ar — e
+   * para quem administra ver na hora se ele caiu depois de escolhido.
+   */
+  async function localTranscriptionStatus(): Promise<AiLocalTranscriptionStatusDto> {
+    const local = getLocalTranscriber();
+    if (!local) return { configured: false, reachable: null, loaded: null, model: null };
+    const health = await local.health(LOCAL_TRANSCRIPTION_HEALTH_TIMEOUT_MS);
+    return { configured: true, reachable: health.reachable, loaded: health.loaded, model: health.model };
   }
 
   app.get(
@@ -341,6 +361,9 @@ export async function aiRoutes(app: FastifyInstance, deps: AppDeps): Promise<voi
     // mesmo tratamento que o modelo de chat já tem.
     transcriptionModel: z.string().min(1).max(100),
     describeImages: z.boolean(),
+    // Opcional: a tela de orçamento salva por esta mesma rota sem mexer em
+    // quem transcreve, e aba antiga aberta não manda o campo. Ausente = mantém.
+    transcriptionEngine: z.enum(AI_TRANSCRIPTION_ENGINES).optional(),
   });
 
   app.put("/ai/settings", { preHandler: requireRole("admin") }, async (request) => {
@@ -359,6 +382,7 @@ export async function aiRoutes(app: FastifyInstance, deps: AppDeps): Promise<voi
         transcribeAudio: body.transcribeAudio,
         transcriptionModel: body.transcriptionModel,
         describeImages: body.describeImages,
+        ...(body.transcriptionEngine ? { transcriptionEngine: body.transcriptionEngine } : {}),
         updatedById: request.user.sub,
       },
       create: {
@@ -372,6 +396,7 @@ export async function aiRoutes(app: FastifyInstance, deps: AppDeps): Promise<voi
         transcribeAudio: body.transcribeAudio,
         transcriptionModel: body.transcriptionModel,
         describeImages: body.describeImages,
+        transcriptionEngine: body.transcriptionEngine ?? "openai",
         updatedById: request.user.sub,
       },
     });
@@ -388,6 +413,7 @@ export async function aiRoutes(app: FastifyInstance, deps: AppDeps): Promise<voi
         transcribeAudio: body.transcribeAudio,
         transcriptionModel: body.transcriptionModel,
         describeImages: body.describeImages,
+        transcriptionEngine: saved.transcriptionEngine,
       },
     });
     return { settings: await settingsDto(organizationId) };

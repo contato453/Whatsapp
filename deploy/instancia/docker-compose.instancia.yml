@@ -80,6 +80,10 @@ services:
       MAYA_RESUMO_DIAS: ${MAYA_RESUMO_DIAS:-1-5}
       MAYA_RESUMO_PERGUNTA: ${MAYA_RESUMO_PERGUNTA:-}
       CALL_RECORDINGS_DIR: ${CALL_RECORDINGS_DIR:-/recordings}
+      # Whisper do próprio servidor (serviço azvwhisper__SUF__ lá embaixo). Vazio,
+      # a transcrição fica na OpenAI e a tela nem oferece a troca. Para ligar,
+      # suba com `--profile whisper` e ponha aqui http://azvwhisper__SUF__:9000.
+      LOCAL_TRANSCRIPTION_URL: ${LOCAL_TRANSCRIPTION_URL:-}
     volumes:
       - whatsapp_sessions:/app/data/sessions
       - media_store:/app/data/media
@@ -107,6 +111,26 @@ services:
       - azvapi__SUF__
     restart: unless-stopped
 
+  # Whisper do próprio servidor (services/whisper). OPCIONAL: só sobe com
+  # `--profile whisper`, porque ocupa cerca de 2 GB de memória quando carregado
+  # e a VPS é dividida com as outras instâncias. Teto de memória, um
+  # processador e prioridade baixa (cpu_shares) para nunca disputar com a API.
+  # Sem porta publicada: só a API o alcança, pela rede interna.
+  azvwhisper__SUF__:
+    profiles: ["whisper"]
+    build:
+      context: services/whisper
+    environment:
+      WHISPER_MODEL: ${WHISPER_MODEL:-medium}
+      WHISPER_THREADS: "1"
+      WHISPER_IDLE_UNLOAD_MINUTES: ${WHISPER_IDLE_UNLOAD_MINUTES:-30}
+    volumes:
+      - whisper_models:/models
+    mem_limit: 3g
+    cpus: 1
+    cpu_shares: 256
+    restart: unless-stopped
+
 # SEM serviço Caddy de propósito: as portas 80 e 443 já são do Caddy da
 # produção, que é quem entrega estes domínios. Declarar um Caddy aqui faria a
 # subida falhar com "port is already allocated" — e, se a porta estivesse
@@ -115,6 +139,7 @@ volumes:
   pgdata:
   whatsapp_sessions:
   media_store:
+  whisper_models:
   # Par da linha comentada lá em cima. O volume é criado uma vez, fora daqui,
   # com `docker volume create wacalls_recordings`.
   # wacalls_recordings:

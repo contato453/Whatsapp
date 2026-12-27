@@ -4,10 +4,13 @@ import { useEffect, useState } from "react";
 import { Plus, Save, Trash2 } from "lucide-react";
 import {
   AI_MODEL_CATALOG,
+  AI_TRANSCRIPTION_ENGINES,
+  AI_TRANSCRIPTION_ENGINE_LABELS,
   AI_TRANSCRIPTION_LIMITS,
   AI_TRANSCRIPTION_MODELS,
   AI_VISION_LIMITS,
   type AiSettingsDto,
+  type AiTranscriptionEngine,
 } from "@azvchat/shared";
 import { ApiError, aiApi } from "@/lib/api";
 import { Button, Field, Input } from "@/components/ui";
@@ -26,6 +29,7 @@ export function GeneralPanel() {
   const [transcribeAudio, setTranscribeAudio] = useState(true);
   const [transcriptionModel, setTranscriptionModel] = useState(AI_TRANSCRIPTION_MODELS[0]?.id ?? "");
   const [describeImages, setDescribeImages] = useState(true);
+  const [transcriptionEngine, setTranscriptionEngine] = useState<AiTranscriptionEngine>("openai");
   const [pricing, setPricing] = useState<Array<{ model: string; input: string; output: string }>>([]);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; message: string } | null>(null);
@@ -38,6 +42,7 @@ export function GeneralPanel() {
       setTranscribeAudio(data.transcribeAudio);
       setTranscriptionModel(data.transcriptionModel);
       setDescribeImages(data.describeImages);
+      setTranscriptionEngine(data.transcriptionEngine);
       setPricing(
         Object.entries(data.pricingOverrides).map(([model, price]) => ({
           model,
@@ -72,6 +77,7 @@ export function GeneralPanel() {
         transcribeAudio,
         transcriptionModel: transcriptionModel.trim() || (AI_TRANSCRIPTION_MODELS[0]?.id ?? ""),
         describeImages,
+        transcriptionEngine,
       });
       setSettings(saved);
       setFeedback({ ok: true, message: "Configurações salvas." });
@@ -119,7 +125,32 @@ export function GeneralPanel() {
             </span>
           </span>
         </label>
-        <Field label="Modelo que transcreve">
+        <Field label="Quem transcreve os áudios">
+          <select
+            className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+            value={transcriptionEngine}
+            onChange={(event) => setTranscriptionEngine(event.target.value as AiTranscriptionEngine)}
+            disabled={!transcribeAudio}
+          >
+            {AI_TRANSCRIPTION_ENGINES.map((engine) => (
+              <option
+                key={engine}
+                value={engine}
+                // Sem o serviço declarado na VPS não dá para escolher o servidor;
+                // se já estava escolhido, a opção continua visível para poder voltar.
+                disabled={engine === "local" && !settings.localTranscription.configured && transcriptionEngine !== "local"}
+              >
+                {AI_TRANSCRIPTION_ENGINE_LABELS[engine]}
+              </option>
+            ))}
+          </select>
+          <span className="mt-1 block text-[11px] text-slate-400">
+            {localTranscriptionHint(settings.localTranscription)} O servidor leva cerca de 35 segundos para um áudio de
+            30, e se ele estiver fora do ar ou ocupado demais o áudio vai para a OpenAI automaticamente. Para voltar,
+            é só escolher a OpenAI aqui e salvar. A gravação de ligação continua sempre na OpenAI.
+          </span>
+        </Field>
+        <Field label="Modelo da OpenAI (também usado quando o servidor não consegue)">
           <select
             className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
             value={transcriptionModel}
@@ -210,4 +241,13 @@ export function GeneralPanel() {
       </Button>
     </div>
   );
+}
+
+/** O que dizer do Whisper do servidor, ao lado da escolha. */
+function localTranscriptionHint(status: AiSettingsDto["localTranscription"]): string {
+  if (!status.configured) return "O servidor de transcrição ainda não foi instalado nesta VPS.";
+  if (!status.reachable) return "O servidor de transcrição não respondeu agora.";
+  return status.loaded
+    ? "O servidor de transcrição está no ar, com o modelo carregado."
+    : "O servidor de transcrição está no ar; o modelo carrega no primeiro áudio.";
 }

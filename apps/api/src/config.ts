@@ -158,6 +158,14 @@ const envSchema = z.object({
   AZEVEDO_OS_TIMEOUT_MS: z.coerce.number().min(500).max(30_000).default(5000),
 
   /**
+   * Whisper rodando no PRÓPRIO servidor (serviço `services/whisper`), para
+   * transcrever áudio sem pagar a OpenAI. Só o endereço interno da rede do
+   * Docker (ex.: http://azvwhisper:9000), nunca exposto para fora. Vazio, a
+   * opção nem aparece como disponível na tela, e a transcrição segue na OpenAI.
+   */
+  LOCAL_TRANSCRIPTION_URL: optionalEnv(z.string().url()),
+
+  /**
    * Integração de escrita, sentido inverso da anterior: o Azevedo-OS chama
    * PARA CÁ, para mandar lembrete de cobrança por WhatsApp. Escopo fixo de
    * propósito — um único WhatsAppInstance pré-cadastrado, nunca escolhido
