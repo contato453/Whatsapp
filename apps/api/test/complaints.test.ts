@@ -30,6 +30,7 @@ const MADRUGADA = new Date("2026-12-22T07:00:00Z");
 const MANHA = new Date("2026-12-22T11:05:00Z");
 
 const chats: AiChatRequest[] = [];
+const transcriptions: string[] = [];
 let reply: (request: AiChatRequest) => string | null;
 
 vi.mock("../src/services/ai/credentials.js", () => ({
@@ -47,6 +48,10 @@ vi.mock("../src/services/ai/credentials.js", () => ({
           usage: { inputTokens: 1_000, outputTokens: 200 },
           finishReason: "stop",
         };
+      },
+      transcribeAudio: async (request: { model: string }) => {
+        transcriptions.push(request.model);
+        return { text: "a guia veio vencida", seconds: 30, usage: { inputTokens: 0, outputTokens: 0 } };
       },
     },
   }),
@@ -86,7 +91,7 @@ function deps() {
     prisma: db.client(),
     logger: pino({ level: "silent" }),
     io: () => ({ to: () => ({ emit: () => undefined }) }) as never,
-    storage: {} as never,
+    storage: { read: async () => Buffer.from("audio") } as never,
     aiCipher: {} as never,
     audit: { record: () => undefined } as never,
     webOrigin: "https://app.exemplo.com.br",
@@ -164,6 +169,7 @@ function settings(over: Record<string, unknown> = {}) {
 beforeEach(() => {
   db = new MemoryPrisma();
   chats.length = 0;
+  transcriptions.length = 0;
   sent = [];
   sendFails = false;
   reply = () => NADA;
@@ -200,6 +206,31 @@ describe("leitura da noite", { timeout: 20_000 }, () => {
     });
     expect(db.rows("aiUsageLog")[0]).toMatchObject({ kind: "complaints", outcome: "ok" });
     expect(db.rows("complaintRun")[0]).toMatchObject({ status: "completed", processedCount: 1, complaintCount: 1 });
+  });
+
+  it.each([
+    ["2027-02-25T07:00:00Z", "gpt-4o-mini-transcribe"],
+    ["2027-02-26T07:00:00Z", "gpt-transcribe"],
+  ])("em %s o áudio do cliente é transcrito com %s e lido como texto", async (now, model) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(now) });
+    try {
+      settings();
+      conversation("c1", CS);
+      const at = new Date(Date.now() - 12 * 3_600_000);
+      message("c1", "m1", "", {
+        type: "audio",
+        mediaUrl: "chip/audio.ogg",
+        mimeType: "audio/ogg",
+        metadata: { durationSeconds: 30 },
+        timestamp: at,
+        createdAt: at,
+      });
+      await new ComplaintWorker(deps()).tick(new Date());
+      expect(transcriptions).toEqual([model]);
+      expect(userText(chats[0])).toContain("a guia veio vencida");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("não lê duas vezes no mesmo dia nem relê mensagem já lida", async () => {

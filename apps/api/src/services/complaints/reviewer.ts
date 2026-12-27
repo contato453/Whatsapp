@@ -1,6 +1,5 @@
 import type { Prisma, PrismaClient } from "@azvchat/database";
 import {
-  AI_DEFAULT_TRANSCRIPTION_MODEL,
   AI_USD_MICROS,
   COMPLAINT_LIMITS,
   brazilPhoneVariants,
@@ -34,7 +33,7 @@ import type { MediaStorage } from "../../lib/media-storage.js";
 import { resolvePersonProfiles } from "../../lib/person-profile.js";
 import { conversationDisplayTitle, resolveQualityTitles } from "../../lib/quality/title.js";
 import { safeTimeZone } from "../../modules/dashboard/metrics.js";
-import { ensureAttachmentInsights } from "../ai/attachments.js";
+import { ensureAttachmentInsights, resolveTranscriptionModel } from "../ai/attachments.js";
 import { loadAiSettings, loadBudgetState, type AiSettingsView } from "../ai/budget.js";
 import { resolveCredentials, type ResolvedCredentials } from "../ai/credentials.js";
 import { AiProviderError } from "../ai/provider.js";
@@ -450,7 +449,7 @@ export class ComplaintReviewer {
         (audioSeconds(message.metadata) ?? 0) <= COMPLAINT_LIMITS.maxAudioSeconds,
     );
     if (pending.length === 0) return messages;
-    const model = context.aiSettings.transcriptionModel ?? AI_DEFAULT_TRANSCRIPTION_MODEL;
+    const model = resolveTranscriptionModel(context.aiSettings.transcriptionModel);
     const metadata = new Map<string, unknown>();
     for (const message of pending) {
       this.assertBudget(context);
