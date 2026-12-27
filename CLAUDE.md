@@ -5260,8 +5260,20 @@ Contrato e contas em `packages/shared/src/complaints.ts`; leitura em
 material, prompt, resposta, máscara, mensagens e acesso em `lib/complaints/`; rotas em
 `modules/complaints/routes.ts`; tela em `/complaints`. Migration `20261227180000_complaints`.
 
-- **UMA leitura por conversa, sem triagem antes.** Triagem por palavras perde caso, e por IA
-  custa quase o mesmo que a leitura. Áudio do cliente (até 10 min) é transcrito pela mesma
+- **LEITURA E CONFERÊNCIA são duas chamadas, sem triagem antes** (`prompt.ts`). A leitura vê a
+  conversa inteira e pega tudo; a conferência vê só 15 mensagens em volta de cada candidata,
+  tira o que não é reclamação e junta o repetido. Uma chamada só, sem raciocínio, perdeu 50 de
+  137 no teste de 27/12/2026, quase todas queixas EDUCADAS ("não recebi a guia"). As duas usam
+  raciocínio "low" (`AiChatRequest.reasoning`, só sem ferramenta). Conferência que falha não
+  derruba: vale a leitura. `ComplaintSettings.model` é o modelo da CONFERÊNCIA.
+- **A IA aponta FATOS, e o código dá a gravidade** (`COMPLAINT_FACTS`, `classifyComplaint`, no
+  shared). Perguntar "pesada ou leve?" rendeu 183 pesadas onde a leitura humana viu 53.
+- **Quem é da equipe sai de `lib/complaints/team.ts`**: telefone, nome do cadastro (inativos
+  também), assinatura "*Nome:*" e as PESSOAS marcadas em "Conversas da equipe". Em grupo o
+  remetente costuma vir só com `@lid`, e milhares de respostas da equipe iam à IA como cliente.
+- **Dinheiro do escritório nunca fica na CS**: além da dúvida da IA e da discordância entre as
+  duas passadas, `mentionsOfficeMoney` manda para o Financeiro pelo texto.
+- Áudio do cliente (até 10 min) é transcrito pela mesma
   `ensureAttachmentInsights`; imagem e documento não são lidos.
 - **A unidade é o CHAT** (`chatKeyOf`): o mesmo grupo em dois números é lido uma vez, com as
   cópias da mensagem fundidas pelo `externalMessageId`.
@@ -5288,7 +5300,7 @@ material, prompt, resposta, máscara, mensagens e acesso em `lib/complaints/`; r
 - **Um envio, uma linha** em `ComplaintDelivery`, gravada ANTES de mandar. Só falha do WhatsApp
   é repetida (3 vezes); linha presa em `sending` nunca. Ligar o envio depois da hora espera a
   próxima semana.
-- **O TESTE** (`POST /complaints/runs`) lê um período passado (até 45 dias, teto de US$ 1),
+- **O TESTE** (`POST /complaints/runs`) lê um período passado (até 45 dias, teto de US$ 0,60),
   grava com `isTest`, apaga o teste anterior e não mexe em marca, relatório nem WhatsApp.
   `GET /integrations/read/complaints?test=true` entrega o resultado para comparar com o
   relatório feito à mão.
@@ -5300,5 +5312,9 @@ Rotas: `GET /complaints/access`, `GET /complaints`, `POST /complaints/:id/review
 `complaints.settings_updated`, `complaints.reviewed`, `complaints.test_requested`,
 `complaints.report_sent`. Sem evento de tempo real: a leitura é de madrugada.
 
-**Ainda não medido**: o acerto da classificação. Antes de ligar o envio, rodar o teste sobre
-23/11 a 23/12/2026 e comparar com o relatório manual.
+**Medição**: teste 1 (27/12/2026, regras antigas, 23/11 a 23/12): 87 das 137 reclamações da CS,
+183 pesadas marcadas, 6 de 9 do Financeiro, US$ 0,41. Com as duas passadas (30/11 a 04/12 e 07 a
+18/12): 94 das 98 da CS e 7 das 7 do Financeiro na área certa, 88 pesadas marcadas, US$ 0,43. O
+relatório manual não é gabarito perfeito: boa parte do que sobra é reclamação pequena que ele não
+trouxe. Mudou prompt ou modelo? Repita o teste no mesmo período E em dias que não serviram para o
+ajuste, antes de ligar o envio.

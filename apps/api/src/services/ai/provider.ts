@@ -70,6 +70,12 @@ export interface AiChatRequest {
   temperature: number | null;
   maxOutputTokens: number;
   timeoutMs: number;
+  /**
+   * Raciocínio antes da resposta, só para quem o pede e só SEM ferramenta: na
+   * linha GPT-6, raciocínio com ferramenta é recusado. O que ele gasta sai do
+   * `maxOutputTokens` e entra em `outputTokens`. Modelo sem esse recurso ignora.
+   */
+  reasoning?: "low";
 }
 
 export interface AiChatResult {

@@ -234,7 +234,12 @@ export async function complaintRoutes(app: FastifyInstance, deps: AppDeps): Prom
   app.get("/complaints/settings", admin, async (request) => {
     const { organizationId } = request.user;
     const settings = serializeSettings(await loadSettings(organizationId));
-    const [instances, users, groups] = await Promise.all([
+    const conversationOption = {
+      select: { id: true, title: true, customTitle: true, instance: { select: { name: true } } },
+      orderBy: { lastMessageAt: { sort: "desc", nulls: "last" } },
+      take: 2_000,
+    } as const;
+    const [instances, users, groups, individuals] = await Promise.all([
       prisma.whatsAppInstance.findMany({
         where: { organizationId },
         select: { id: true, name: true },
@@ -247,21 +252,25 @@ export async function complaintRoutes(app: FastifyInstance, deps: AppDeps): Prom
       }),
       prisma.conversation.findMany({
         where: { organizationId, type: "group" },
-        select: { id: true, title: true, customTitle: true, instance: { select: { name: true } } },
-        orderBy: { lastMessageAt: { sort: "desc", nulls: "last" } },
-        take: 2_000,
+        ...conversationOption,
+      }),
+      prisma.conversation.findMany({
+        where: { organizationId, type: "individual", whatsappInstanceId: { in: settings.instanceIds } },
+        ...conversationOption,
       }),
     ]);
+    const asOption = (row: (typeof groups)[number]) => ({
+      id: row.id,
+      title: row.customTitle ?? row.title ?? "Conversa sem nome",
+      instanceName: row.instance?.name ?? null,
+    });
     const options: ComplaintSettingsOptionsDto = {
       instances,
       users: users
         .filter((user) => canViewComplaints(user.role))
         .map((user) => ({ id: user.id, name: user.name, isAdmin: user.role === "admin" })),
-      groups: groups.map((group) => ({
-        id: group.id,
-        title: group.customTitle ?? group.title ?? "Grupo sem nome",
-        instanceName: group.instance?.name ?? null,
-      })),
+      groups: groups.map(asOption),
+      individuals: individuals.map(asOption),
     };
     return {
       settings,
