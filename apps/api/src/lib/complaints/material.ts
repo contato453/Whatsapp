@@ -5,6 +5,7 @@ import {
   readAiAttachmentInsightOf,
 } from "@azvchat/shared";
 import { maskComplaintText } from "./masking.js";
+import { isTeamName, signatureOf, type TeamDirectory } from "./team.js";
 
 /**
  * O MATERIAL DA LEITURA — juntar, limpar e fatiar as conversas.
@@ -87,14 +88,15 @@ function teamMemberOf(metadata: unknown): { name: string | null } | null {
 const digits = (value: string | null | undefined): string => (value ?? "").replace(/\D/g, "");
 
 /**
- * É fala da NOSSA equipe? Saída, sim. Recebida também pode ser: do celular
- * pessoal cadastrado, ou de outro número do escritório no mesmo grupo.
+ * É fala da NOSSA equipe? Saída, sim. Recebida também pode ser: ver `team.ts`.
  */
-export function isTeamMessage(message: ComplaintMessage, officePhones: ReadonlySet<string>): boolean {
+export function isTeamMessage(message: ComplaintMessage, team: TeamDirectory): boolean {
   if (message.direction === "outbound") return true;
   if (teamMemberOf(message.metadata)) return true;
+  if (message.senderExternalId && team.externalIds.has(message.senderExternalId)) return true;
   const phone = digits(message.senderPhone) || digits(message.senderExternalId?.split(/[:@]/)[0]);
-  return phone.length >= 10 && officePhones.has(phone);
+  if (phone.length >= 10 && team.phones.has(phone)) return true;
+  return isTeamName(message.senderName, team.names) || isTeamName(signatureOf(message.content), team.names);
 }
 
 export function teamMemberName(message: ComplaintMessage): string | null {
@@ -128,6 +130,8 @@ export interface MaterialChunk {
   text: string;
   /** M1, M2... → a linha. Só as NOVAS: contexto não pode ser citado. */
   references: Map<string, MaterialLine>;
+  /** Só o entorno das mensagens citadas, com as MESMAS referências. */
+  around: (refs: string[], window: number) => string;
 }
 
 export const COMPLAINT_MATERIAL_MARKS = {
@@ -137,7 +141,7 @@ export const COMPLAINT_MATERIAL_MARKS = {
 
 const MAX_LINE_CHARS = 3_000;
 
-export function buildLines(messages: ComplaintMessage[], officePhones: ReadonlySet<string>): MaterialLine[] {
+export function buildLines(messages: ComplaintMessage[], directory: TeamDirectory): MaterialLine[] {
   return messages.map((message) => {
     const text = maskComplaintText(messageText(message));
     const label =
@@ -152,7 +156,7 @@ export function buildLines(messages: ComplaintMessage[], officePhones: ReadonlyS
     const body = `${label}${text}`.replace(/<<<|>>>/g, "").replace(/\s*\n\s*/g, " / ").trim();
     return {
       message,
-      team: isTeamMessage(message, officePhones),
+      team: isTeamMessage(message, directory),
       text: body.length > MAX_LINE_CHARS ? `${body.slice(0, MAX_LINE_CHARS)}…` : body || "[mensagem sem texto]",
     };
   });
@@ -216,9 +220,34 @@ export function buildChunks(
       return render(line, ref);
     });
     before = [...before, ...group];
+    const wrap = (body: string[]) =>
+      [COMPLAINT_MATERIAL_MARKS.open, ...body, COMPLAINT_MATERIAL_MARKS.close].join("\n");
     return {
-      text: [COMPLAINT_MATERIAL_MARKS.open, ...contextLines, ...lines, COMPLAINT_MATERIAL_MARKS.close].join("\n"),
+      text: wrap([...contextLines, ...lines]),
       references,
+      around: (refs, window) => {
+        const all = [...contextLines, ...lines];
+        const centers = refs.map((ref) => contextLines.length + Number(ref.slice(1)) - 1);
+        return wrap(all.filter((_, index) => centers.some((center) => Math.abs(center - index) <= window)));
+      },
     };
   });
+}
+
+/** A linha do CLIENTE que a IA quis citar, mesmo quando errou o número dela. */
+export function resolveReference(chunk: MaterialChunk, ref: string, quote: string): string | null {
+  const line = chunk.references.get(ref);
+  if (line && !line.team) return ref;
+  const clients = [...chunk.references].filter(([, item]) => !item.team);
+  const flat = (value: string) => value.replace(/\s+/g, " ").trim().toLowerCase();
+  const wanted = flat(quote).slice(0, 60);
+  if (wanted.length >= 12) {
+    const match = clients.find(([, item]) => flat(item.text).includes(wanted));
+    if (match) return match[0];
+  }
+  // Citou a resposta da equipe: a reclamação está logo acima dela.
+  if (!line) return null;
+  const at = Number(ref.slice(1));
+  const near = clients.map(([key]) => Number(key.slice(1))).filter((index) => index < at && at - index <= 4);
+  return near.length > 0 ? `M${Math.max(...near)}` : null;
 }

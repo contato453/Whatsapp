@@ -71,11 +71,11 @@ export function ComplaintSettings() {
     }
   }
 
-  const groupOptions = options.groups.map((group) => ({
-    value: group.id,
-    label: group.title,
-    hint: group.instanceName ?? undefined,
-  }));
+  const asChoice = (item: { id: string; title: string; instanceName: string | null }) => ({
+    value: item.id,
+    label: item.title,
+    hint: item.instanceName ?? undefined,
+  });
   const target = (field: "csConversationId" | "financeiroConversationId", label: string) => (
     <Field label={label}>
       <select
@@ -117,14 +117,30 @@ export function ComplaintSettings() {
             onChange={(instanceIds) => set({ instanceIds })}
           />
         </Field>
-        <Field label="Grupos que ficam de fora">
+        <Field label="Conversas da equipe, que ficam de fora">
           <MultiSelect
             label="Nenhum"
-            groups={[{ label: null, options: groupOptions }]}
+            groups={[
+              { label: "Grupos", options: options.groups.map(asChoice) },
+              { label: "Pessoas", options: options.individuals.map(asChoice) },
+            ]}
             selected={form.excludedConversationIds}
             onChange={(excludedConversationIds) => set({ excludedConversationIds })}
-            searchPlaceholder="Buscar grupo"
+            searchPlaceholder="Buscar conversa"
           />
+          <p className="mt-1 text-xs text-slate-500">
+            Pessoa marcada aqui também conta como equipe quando fala nos grupos de cliente.
+          </p>
+        </Field>
+        <Field label="IA que confere cada reclamação">
+          <select
+            className={SELECT_CLASS}
+            value={form.model ?? ""}
+            onChange={(event) => set({ model: event.target.value || null })}
+          >
+            <option value="">Padrão do AZVCHAT (mais barata)</option>
+            <option value="gpt-6-sol">GPT-6 Sol (mais capaz, custa 20 vezes mais por conferência)</option>
+          </select>
         </Field>
       </Card>
 
