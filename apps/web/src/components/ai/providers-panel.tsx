@@ -9,6 +9,7 @@ import {
   type AiModelDto,
   type AiProviderBillingDto,
   type AiProviderDto,
+  aiModelRetirementSuffix,
 } from "@azvchat/shared";
 import { ApiError, aiApi } from "@/lib/api";
 import { formatDateTime } from "@/lib/utils";
@@ -194,6 +195,7 @@ function ProviderCard({ provider, onChanged }: { provider: AiProviderDto; onChan
                 <option key={model.id} value={model.id}>
                   {model.label}
                   {model.recommended ? " (recomendado)" : ""}
+                  {aiModelRetirementSuffix(model)}
                   {model.inputPerMillion != null ? ` — US$ ${model.inputPerMillion}/${model.outputPerMillion} por 1M tokens` : ""}
                 </option>
               ))}

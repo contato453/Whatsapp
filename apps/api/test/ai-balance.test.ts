@@ -91,7 +91,7 @@ describe("rotas do saldo da IA", () => {
     db.seed("aiUsageLog", {
       organizationId: ORG,
       provider: "openai",
-      model: "gpt-4.1-mini",
+      model: "gpt-6-luna",
       kind,
       outcome: "ok",
       inputTokens: 100,

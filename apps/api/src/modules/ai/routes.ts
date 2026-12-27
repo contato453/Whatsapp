@@ -10,6 +10,7 @@ import {
   AI_KNOWLEDGE_KINDS,
   AI_KNOWLEDGE_MAX_CHARS,
   AI_MODEL_CATALOG,
+  isAiModelRetired,
   AI_PROVIDERS,
   AI_USAGE_KINDS,
   AI_USAGE_OUTCOMES,
@@ -290,7 +291,7 @@ export async function aiRoutes(app: FastifyInstance, deps: AppDeps): Promise<voi
         }
       }
     }
-    const catalog: AiModelDto[] = AI_MODEL_CATALOG.map((info) => ({ ...info, recommended: info.recommended ?? false, fromProvider: false }));
+    const catalog: AiModelDto[] = AI_MODEL_CATALOG.filter((info) => !isAiModelRetired(info.id)).map((info) => ({ ...info, recommended: info.recommended ?? false, fromProvider: false }));
     return { models: catalog, source: "catalog", fetchedAt: null };
   });
 

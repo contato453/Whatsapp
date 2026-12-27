@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
-  AI_DEFAULT_MODEL,
+  currentAiModel,
   QUALITY_SETTINGS_LIMITS,
   QUALITY_SUBJECTS,
   readAiAttachmentInsightOf,
@@ -254,7 +254,7 @@ export async function qualityRoutes(app: FastifyInstance, deps: AppDeps): Promis
       where: { organizationId: request.user.organizationId, apiKeyEncrypted: { not: null } },
       select: { defaultModel: true },
     });
-    const model = settings.model ?? provider?.defaultModel ?? AI_DEFAULT_MODEL;
+    const model = currentAiModel(settings.model ?? provider?.defaultModel);
 
     const run = await deps.prisma.qualityRun.create({
       data: {

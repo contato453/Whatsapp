@@ -30,6 +30,7 @@ import {
   type AiCollectField,
   type AiKnowledgeSourceDto,
   type AiModelDto,
+  aiModelRetirementSuffix,
 } from "@azvchat/shared";
 import type { AiAgentInput } from "@/lib/api";
 import type { DepartmentDto, UserDirectoryDto } from "@/lib/types";
@@ -530,6 +531,7 @@ function AdvancedSection({
                   <option key={item.id} value={item.id}>
                     {item.label}
                     {item.recommended ? " (recomendado)" : ""}
+                    {aiModelRetirementSuffix(item)}
                   </option>
                 ))}
               </Select>

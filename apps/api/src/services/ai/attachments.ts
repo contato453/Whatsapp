@@ -2,6 +2,8 @@ import type { Conversation, Prisma, PrismaClient } from "@azvchat/database";
 import {
   type AiTranscriptionEngine,
   AI_DEFAULT_TRANSCRIPTION_MODEL,
+  AI_TRANSCRIPTION_SUCCESSOR,
+  isAiModelRetired,
   AI_DOCUMENT_LIMITS,
   AI_TRANSCRIPTION_LANGUAGE,
   AI_TRANSCRIPTION_LIMITS,
@@ -123,10 +125,15 @@ const IMAGE_INSTRUCTION = [
   "Não invente nada que não esteja visível: o que não der para ler, escreva \"ilegível\".",
 ].join(" ");
 
-/** Modelo de transcrição em vigor: o do escritório, senão o padrão do sistema. */
-export function resolveTranscriptionModel(configured: string | null | undefined): string {
-  const trimmed = configured?.trim();
-  return trimmed && trimmed.length > 0 ? trimmed : AI_DEFAULT_TRANSCRIPTION_MODEL;
+/**
+ * Modelo de transcrição em vigor: o do escritório, senão o padrão do sistema.
+ * Modelo que a OpenAI já desligou dá lugar ao sucessor, pela mesma régua do
+ * chat (`currentAiModel`): sem isso todo áudio viraria "não consegui ouvir" no
+ * dia do desligamento.
+ */
+export function resolveTranscriptionModel(configured: string | null | undefined, now: Date = new Date()): string {
+  const model = configured?.trim() || AI_DEFAULT_TRANSCRIPTION_MODEL;
+  return isAiModelRetired(model, now) ? AI_TRANSCRIPTION_SUCCESSOR : model;
 }
 
 /** O tipo de anexo que sabemos ler, ou `null` para o resto (texto, enquete...). */

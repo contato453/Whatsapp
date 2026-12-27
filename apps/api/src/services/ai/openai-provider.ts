@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import { isAiModelRetired } from "@azvchat/shared";
 import {
   AiProviderError,
   type AiChatMessage,
@@ -44,6 +45,12 @@ const NON_CHAT_PATTERNS = [
   /chat-latest/,
   /deep-research/,
   /sora/,
+  // Só existem na Responses API ou exigem acesso especial.
+  /-pro(-|$)/,
+  /cyber/,
+  /rosalind/,
+  /^gpt-live/,
+  /^gpt-oss/,
 ];
 
 /** Só ids que começam com estas famílias entram na lista de chat. */
@@ -51,15 +58,36 @@ const CHAT_FAMILIES = [/^gpt-/, /^o[0-9]/];
 
 function isChatModel(id: string): boolean {
   if (!CHAT_FAMILIES.some((pattern) => pattern.test(id))) return false;
-  return !NON_CHAT_PATTERNS.some((pattern) => pattern.test(id));
+  if (/^gpt-6/.test(id) && !GPT6_WITH_CHAT_TOOLS.test(id)) return false;
+  return !isAiModelRetired(id) && !NON_CHAT_PATTERNS.some((pattern) => pattern.test(id));
 }
 
 /**
- * Modelos de raciocínio (o-série e gpt-5) não aceitam `temperature` fora do
- * padrão — mandar o parâmetro devolve 400. A detecção é por prefixo, que é
- * a única informação que a API dá.
+ * Da linha GPT-6, só o Luna e o primeiro Sol aceitam ferramenta em
+ * `/chat/completions`; Astra, Terra e os Sol 6.1 e 6.2 exigem a Responses API.
+ * Oferecê-los na tela seria oferecer um agente que falha em todo turno.
+ */
+const GPT6_WITH_CHAT_TOOLS = /^gpt-6(\.\d+)?-luna(-|$)|^gpt-6-sol(-|$)/;
+
+/**
+ * Raciocínio DESLIGADO, sempre explícito, nos modelos que aceitam desligá-lo.
+ * Omitir o parâmetro na linha GPT-6 significa "medium", e aí quebram três
+ * coisas de uma vez: ferramenta e `temperature` são recusadas com 400, e o
+ * raciocínio consome o `max_completion_tokens`, devolvendo resposta VAZIA com
+ * 200 nas chamadas de teto curto (a leitura de imagem tem 400 tokens). Os
+ * modelos 4.x e 4o recusam o parâmetro, por isso a lista é de quem aceita.
+ */
+function reasoningEffortFor(model: string): "none" | null {
+  if (GPT6_WITH_CHAT_TOOLS.test(model) || /^gpt-6\.1-terra/.test(model)) return "none";
+  return /^gpt-5\.[1-9]/.test(model) ? "none" : null;
+}
+
+/**
+ * `temperature` só passa sem raciocínio. O-série e GPT-5 ficam sem ela, como
+ * sempre; na linha GPT-6 ela vale quando o raciocínio está desligado.
  */
 function supportsTemperature(model: string): boolean {
+  if (/^gpt-6/.test(model)) return reasoningEffortFor(model) === "none";
   return !/^o[0-9]/.test(model) && !/^gpt-5/.test(model);
 }
 
@@ -223,6 +251,8 @@ export class OpenAiProvider implements AiProvider {
       messages: request.messages.map(toOpenAiMessage),
       max_completion_tokens: request.maxOutputTokens,
     };
+    const effort = reasoningEffortFor(request.model);
+    if (effort) body.reasoning_effort = effort;
     if (request.tools.length > 0) {
       body.tools = request.tools.map((tool) => ({
         type: "function",
@@ -233,10 +263,16 @@ export class OpenAiProvider implements AiProvider {
     if (request.temperature != null && supportsTemperature(request.model)) {
       body.temperature = request.temperature;
     }
-    const data = (await this.request(request.apiKey, "/chat/completions", {
-      method: "POST",
-      body,
-      timeoutMs: request.timeoutMs,
+    const post = () =>
+      this.request(request.apiKey, "/chat/completions", { method: "POST", body, timeoutMs: request.timeoutMs });
+    const data = (await post().catch((err: unknown) => {
+      // A documentação da linha GPT-6 só diz que a temperatura CAI com
+      // raciocínio ligado; que ela vale com ele desligado é leitura nossa. Se um
+      // modelo a recusar, a resposta ao cliente importa mais que a temperatura.
+      const refused = err instanceof AiProviderError && err.status === 400;
+      if (!refused || body.temperature === undefined || !request.model.startsWith("gpt-6")) throw err;
+      delete body.temperature;
+      return post();
     })) as OpenAiChatResponse;
     const choice = data.choices?.[0];
     if (!choice?.message) {
@@ -265,11 +301,13 @@ export class OpenAiProvider implements AiProvider {
   async describeImage(request: AiImageDescriptionRequest): Promise<AiImageDescriptionResult> {
     const mime = (request.mimeType ?? "image/jpeg").split(";")[0]?.trim() || "image/jpeg";
     const dataUrl = `data:${mime};base64,${request.image.toString("base64")}`;
+    const effort = reasoningEffortFor(request.model);
     const data = (await this.request(request.apiKey, "/chat/completions", {
       method: "POST",
       body: {
         model: request.model,
         max_completion_tokens: request.maxOutputTokens,
+        ...(effort ? { reasoning_effort: effort } : {}),
         messages: [
           {
             role: "user",
@@ -309,7 +347,11 @@ export class OpenAiProvider implements AiProvider {
     const form = new FormData();
     form.append("model", request.model);
     form.append("response_format", "json");
-    if (request.language) form.append("language", request.language);
+    // O `gpt-transcribe` trocou o campo: `languages`, em lista. Mandar o antigo
+    // é contra a documentação, e mandar os dois é recusado.
+    if (request.language) {
+      form.append(request.model.startsWith("gpt-transcribe") ? "languages[]" : "language", request.language);
+    }
     form.append(
       "file",
       new Blob([new Uint8Array(request.audio)], { type: request.mimeType ?? "application/octet-stream" }),

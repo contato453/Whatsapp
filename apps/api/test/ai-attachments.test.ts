@@ -96,13 +96,13 @@ function setup(
   const ctx = {
     organizationId: ORG,
     conversation: CONVERSATION,
-    credentials: { provider, kind: "openai" as const, apiKey: "sk-teste", defaultModel: "gpt-4.1-mini" },
+    credentials: { provider, kind: "openai" as const, apiKey: "sk-teste", defaultModel: "gpt-6-luna" },
     timeoutMs: 30_000,
     sessionId: null,
     agent: { id: "agent-1", name: "IA Comercial" },
     pricingOverrides: {},
     audio: { enabled: true, model: "gpt-4o-mini-transcribe" },
-    image: { enabled: true, model: "gpt-4.1-mini" },
+    image: { enabled: true, model: "gpt-6-luna" },
     document: { enabled: true },
   };
   return { db, files, emitted, deps, ctx, providerCalls: calls };
@@ -347,7 +347,7 @@ describe("ensureAttachmentInsights — imagem e documento", () => {
       kind: "image",
       status: "ok",
       text: "Comprovante de pagamento no valor de R$ 1.250,00 em 20/09/2026.",
-      model: "gpt-4.1-mini",
+      model: "gpt-6-luna",
     });
     expect(s.emitted).toContain("message:updated");
 
@@ -355,8 +355,8 @@ describe("ensureAttachmentInsights — imagem e documento", () => {
     // — nunca no mesmo tipo do áudio, que é por minuto.
     const usage = s.db.rows("aiUsageLog");
     expect(usage).toHaveLength(1);
-    expect(usage[0]).toMatchObject({ kind: "vision", outcome: "ok", model: "gpt-4.1-mini" });
-    expect(usage[0]?.costMicros).toBe(Math.round((900 / 1e6) * 0.4 * 1e6 + (60 / 1e6) * 1.6 * 1e6));
+    expect(usage[0]).toMatchObject({ kind: "vision", outcome: "ok", model: "gpt-6-luna" });
+    expect(usage[0]?.costMicros).toBe(Math.round((900 / 1e6) * 0.1 * 1e6 + (60 / 1e6) * 0.5 * 1e6));
 
     // Segunda passada: nada de chamada nova.
     const stored = s.db.rows("message")[0];
@@ -462,8 +462,10 @@ describe("custo e modelo da transcrição", () => {
   });
 
   it("modelo vazio cai no padrão do sistema", () => {
-    expect(resolveTranscriptionModel(null)).toBe("gpt-4o-mini-transcribe");
-    expect(resolveTranscriptionModel("  ")).toBe("gpt-4o-mini-transcribe");
-    expect(resolveTranscriptionModel("whisper-1")).toBe("whisper-1");
+    // Data fixa: o padrão muda sozinho quando a OpenAI desligar o de hoje.
+    const HOJE = new Date("2026-12-27T12:00:00Z");
+    expect(resolveTranscriptionModel(null, HOJE)).toBe("gpt-4o-mini-transcribe");
+    expect(resolveTranscriptionModel("  ", HOJE)).toBe("gpt-4o-mini-transcribe");
+    expect(resolveTranscriptionModel("whisper-1", HOJE)).toBe("whisper-1");
   });
 });

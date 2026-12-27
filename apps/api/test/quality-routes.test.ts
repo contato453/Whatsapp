@@ -101,7 +101,7 @@ function seed(db: MemoryPrisma, options: { comIa?: boolean } = {}) {
       organizationId: ORG,
       provider: "openai",
       apiKeyEncrypted: "cifrado",
-      defaultModel: "gpt-4.1-mini",
+      defaultModel: "gpt-6-luna",
     });
   }
 }
@@ -264,7 +264,7 @@ describe("rotas do Quality", () => {
       periodTo: new Date("2026-09-02T00:00:00Z"),
       requestedById: ADMIN.sub,
       requestedByName: "Admin",
-      model: "gpt-4.1-mini",
+      model: "gpt-6-luna",
       conversationCount: 1,
       status: "completed",
     });
@@ -300,7 +300,7 @@ describe("rotas do Quality", () => {
       periodTo: new Date("2026-09-02T00:00:00Z"),
       requestedById: ADMIN.sub,
       requestedByName: "Admin",
-      model: "gpt-4.1-mini",
+      model: "gpt-6-luna",
       conversationCount: 1,
     });
     const item = db.seed("qualityRunItem", {
@@ -368,7 +368,7 @@ describe("Quality pela chave quality.use (papel Gerente)", () => {
       status: "completed",
       requestedById: ADMIN.sub,
       requestedByName: "Admin",
-      model: "gpt-4.1-mini",
+      model: "gpt-6-luna",
       conversationCount: 1,
     });
     const item = db.seed("qualityRunItem", { organizationId: ORG, runId: run.id as string, conversationId, status: "completed" });

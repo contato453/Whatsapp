@@ -67,13 +67,13 @@ function setup(engine: "openai" | "local" | null) {
   const ctx = {
     organizationId: ORG,
     conversation: CONVERSATION,
-    credentials: { provider, kind: "openai" as const, apiKey: "sk-teste", defaultModel: "gpt-4.1-mini" },
+    credentials: { provider, kind: "openai" as const, apiKey: "sk-teste", defaultModel: "gpt-6-luna" },
     timeoutMs: 30_000,
     sessionId: null,
     agent: null,
     pricingOverrides: {},
     audio: { enabled: true, model: "gpt-4o-mini-transcribe" },
-    image: { enabled: true, model: "gpt-4.1-mini" },
+    image: { enabled: true, model: "gpt-6-luna" },
     document: { enabled: true },
   };
   const row = db.seed("message", {
