@@ -1538,7 +1538,8 @@ que não abre, então fica por preencher, e a atendente vê.
 `WEB_ORIGIN` (CORS), `JWT_SECRET`, `JWT_EXPIRES_IN`, `WHATSAPP_SESSION_DIR`,
 `WHATSAPP_PROXY_URL` (opcional), `MEDIA_DIR`, `MEDIA_MAX_SIZE`,
 `MEDIA_RETENTION_BACKUP_DAYS` e `MEDIA_RETENTION_VIDEO_DAYS` (opcionais, padrão 90 — ver a
-seção 13), `NEXT_PUBLIC_API_URL`,
+seção 13), `LOCAL_TRANSCRIPTION_URL` (opcional, Whisper do servidor — ver a seção 20),
+`NEXT_PUBLIC_API_URL`,
 `LOG_LEVEL`.
 
 - **Dev**: `pnpm install` → `cp .env.example .env` → `pnpm db:migrate` → `pnpm db:seed`
@@ -3973,6 +3974,21 @@ Decisões que não são opcionais:
   (`AI_TRANSCRIPTION_LIMITS`, `AI_VISION_LIMITS`, `AI_DOCUMENT_LIMITS`) barram o arquivo grande
   antes de ele estourar contexto e custo. Nada disso encosta em `lib/access.ts` nem em
   `media-storage.ts`.
+
+**O ÁUDIO PODE SER TRANSCRITO NO PRÓPRIO SERVIDOR (Whisper), por escolha do escritório**
+(`AiSettings.transcriptionEngine`, `openai` por padrão; decisão de 27/12/2026 depois de testar 20
+áudios reais). O serviço é um container à parte (`services/whisper`, faster-whisper "medium", int8,
+um processador, teto de 3 GB, prioridade baixa, sem porta publicada) e a API fala com ele por
+`services/ai/local-transcriber.ts`, ligada por `LOCAL_TRANSCRIPTION_URL`. Regras: (1) vale para o
+ÁUDIO de WhatsApp (as quatro portas de `ensureAttachmentInsights`); a gravação de LIGAÇÃO continua
+na OpenAI; (2) **servidor fora do ar, ocupado ou recusando cai na OpenAI sozinho** (log
+`local_transcription_fallback`), e sem o serviço declarado a escolha "local" vale como OpenAI —
+escolher o servidor nunca pode deixar áudio sem leitura; (3) o consumo entra como `transcription`
+com custo ZERO e modelo `whisper-<modelo> (servidor)`, nunca nulo, senão o card de saldo o contaria
+como "chamada sem preço"; (4) o vocabulário (`AI_LOCAL_TRANSCRIPTION_PROMPT`, no shared) só tem
+termos do ofício e nomes da equipe, nunca de cliente nem números; (5) o modelo sai da memória depois
+de 30 min parado; (6) voltar é escolher OpenAI na tela, sem deploy. Passo a passo de produção em
+`deploy/WHISPER.md` (o compose da `azvchat2` fica fora do Git).
 
 **A EMPRESA VINCULADA, A HORA E QUEM FALA NO GRUPO entram no contexto** (dezembro de 2026, do
 primeiro teste do agente da CS). Três defeitos de uma vez: o agente recusou o CNPJ sem consultar a

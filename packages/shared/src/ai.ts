@@ -248,6 +248,41 @@ export const AI_TRANSCRIPTION_MODELS: readonly AiTranscriptionModelInfo[] = [
 export const AI_DEFAULT_TRANSCRIPTION_MODEL = "gpt-4o-mini-transcribe";
 
 /**
+ * QUEM transcreve o áudio do cliente: a OpenAI (padrão, paga por minuto) ou o
+ * Whisper rodando no PRÓPRIO servidor do AZVCHAT (sem custo de API, mas mais
+ * lento e ocupando memória da VPS). Decisão do escritório em 27/12/2026, depois
+ * de testar os dois com 20 áudios reais: o Whisper "medium" com a lista de
+ * palavras abaixo chegou perto da OpenAI em valores, nomes e termos, levando
+ * cerca de 1,2 s por segundo de áudio num processador só.
+ *
+ * Vale para o ÁUDIO de WhatsApp (atendimento por IA, Quality, Maya e a
+ * transcrição de áudios antigos pela chave de leitura). A gravação de LIGAÇÃO
+ * continua na OpenAI: meia hora de chamada levaria meia hora de servidor.
+ */
+export const AI_TRANSCRIPTION_ENGINES = ["openai", "local"] as const;
+export type AiTranscriptionEngine = (typeof AI_TRANSCRIPTION_ENGINES)[number];
+
+export const AI_TRANSCRIPTION_ENGINE_LABELS: Record<AiTranscriptionEngine, string> = {
+  openai: "OpenAI (pago por minuto, mais rápido)",
+  local: "Servidor do escritório (Whisper, sem custo de API)",
+};
+
+/**
+ * O "vocabulário" que vai junto com o áudio para o Whisper local, como dica de
+ * grafia. No teste de 26/12/2026 foi ele que consertou os termos ("INSS" saía
+ * "NCS", "RioCard" saía "Ricardo"), enquanto o modelo maior consertou valores e
+ * nomes; nenhum termo da lista apareceu em áudio que não o dizia. Só termos do
+ * ofício e nomes da EQUIPE: nome de cliente aqui enviesaria a transcrição de
+ * quem não é ele. Sem números, pelo mesmo motivo.
+ */
+export const AI_LOCAL_TRANSCRIPTION_PROMPT =
+  "Atendimento por WhatsApp da Azevedo Assessoria, escritorio de contabilidade em Niteroi. " +
+  "Termos comuns: INSS, FGTS, CNPJ, CPF, rescisão, admissão, demissão, férias, aviso prévio, holerite, " +
+  "folha de pagamento, pró-labore, décimo terceiro, Simples Nacional, DAS, DEFIS, nota fiscal, " +
+  "certificado digital, certificadora, ASO, CTPS, eSocial, RioCard, IBS, CBS, sindicato, carta de oposição. " +
+  "Atendentes: Damiana e Priscila.";
+
+/**
  * Como o ANEXO aparece PARA O MODELO no contexto do turno. As marcas moram aqui
  * porque dois lugares precisam concordar palavra por palavra: o motor, que
  * monta a linha da mensagem, e o prompt, que ensina o modelo a reconhecê-las.
@@ -1473,7 +1508,22 @@ export interface AiSettingsDto {
   transcriptionModel: string;
   /** Interruptor do escritório para a leitura de imagem (custa token de visão). */
   describeImages: boolean;
+  /** Quem transcreve o áudio: a OpenAI ou o Whisper do próprio servidor. */
+  transcriptionEngine: AiTranscriptionEngine;
+  /** Só leitura: se o Whisper do servidor está declarado e respondendo. */
+  localTranscription: AiLocalTranscriptionStatusDto;
   updatedAt: string | null;
+}
+
+/** Estado do Whisper do servidor, para a tela dizer se dá para escolhê-lo. */
+export interface AiLocalTranscriptionStatusDto {
+  /** A VPS tem o serviço declarado (`LOCAL_TRANSCRIPTION_URL`). */
+  configured: boolean;
+  /** Respondeu agora há pouco; nulo quando nem está configurado. */
+  reachable: boolean | null;
+  /** O modelo já está na memória (ele sai sozinho depois de um tempo parado). */
+  loaded: boolean | null;
+  model: string | null;
 }
 
 export interface AiAgentSummaryDto {

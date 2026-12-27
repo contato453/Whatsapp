@@ -571,8 +571,13 @@ export const aiApi = {
   billing: (provider: AiProviderKind) => api.get<AiProviderBillingDto>(`/ai/providers/${provider}/billing`),
 
   settings: () => api.get<{ settings: AiSettingsDto }>("/ai/settings").then((data) => data.settings),
-  saveSettings: (input: Omit<AiSettingsDto, "updatedAt">) =>
-    api.put<{ settings: AiSettingsDto }>("/ai/settings", input).then((data) => data.settings),
+  // `transcriptionEngine` é opcional de propósito: a tela de orçamento salva
+  // pela mesma rota e não mexe em quem transcreve — ausente, a API mantém.
+  saveSettings: (
+    input: Omit<AiSettingsDto, "updatedAt" | "localTranscription" | "transcriptionEngine"> & {
+      transcriptionEngine?: AiSettingsDto["transcriptionEngine"];
+    },
+  ) => api.put<{ settings: AiSettingsDto }>("/ai/settings", input).then((data) => data.settings),
 
   // Saldo ESTIMADO: a OpenAI não expõe o saldo pré-pago, então a API soma os
   // lançamentos do admin e desconta o consumo registrado.

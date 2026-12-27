@@ -1,5 +1,6 @@
 import type { AiSettings, PrismaClient } from "@azvchat/database";
 import {
+  type AiTranscriptionEngine,
   AI_BUDGET_ALERT_THRESHOLDS,
   AI_USD_MICROS,
   RealtimeEvents,
@@ -32,6 +33,8 @@ export interface AiSettingsView {
   transcriptionModel: string | null;
   /** A IA pode descrever imagem recebida (custa token de visão). */
   describeImages: boolean;
+  /** Quem transcreve: a OpenAI ou o Whisper do servidor. */
+  transcriptionEngine: AiTranscriptionEngine;
 }
 
 export const DEFAULT_AI_SETTINGS: AiSettingsView = {
@@ -46,6 +49,7 @@ export const DEFAULT_AI_SETTINGS: AiSettingsView = {
   transcribeAudio: true,
   transcriptionModel: null,
   describeImages: true,
+  transcriptionEngine: "openai",
 };
 
 export function settingsView(row: AiSettings | null): AiSettingsView {
@@ -60,6 +64,7 @@ export function settingsView(row: AiSettings | null): AiSettingsView {
     transcribeAudio: row.transcribeAudio,
     transcriptionModel: row.transcriptionModel,
     describeImages: row.describeImages,
+    transcriptionEngine: row.transcriptionEngine === "local" ? "local" : "openai",
   };
 }
 

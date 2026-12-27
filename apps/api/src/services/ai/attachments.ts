@@ -1,5 +1,6 @@
 import type { Conversation, Prisma, PrismaClient } from "@azvchat/database";
 import {
+  type AiTranscriptionEngine,
   AI_DEFAULT_TRANSCRIPTION_MODEL,
   AI_DOCUMENT_LIMITS,
   AI_TRANSCRIPTION_LANGUAGE,
@@ -25,6 +26,7 @@ import { serializeMessage } from "../../lib/serialize.js";
 import { conversationAudience } from "../../realtime/socket.js";
 import { extractDocumentText } from "./knowledge-extract.js";
 import { AiProviderError } from "./provider.js";
+import { LocalTranscriptionError, getLocalTranscriber, localTranscriptionTimeoutMs } from "./local-transcriber.js";
 import type { ResolvedCredentials } from "./credentials.js";
 
 /**
@@ -146,6 +148,9 @@ export async function ensureAttachmentInsights(
   messages: ReadableMessage[],
 ): Promise<ReadableMessage[]> {
   const result: ReadableMessage[] = [];
+  // Quem transcreve é lido UMA vez por chamada, e só se houver áudio a ler:
+  // a maioria dos turnos não tem anexo, e não deve pagar a consulta.
+  let engine: AiTranscriptionEngine | null = null;
   for (const message of messages) {
     const kind = attachmentKind(message.type);
     if (!kind || !ctx[kind].enabled) {
@@ -160,7 +165,8 @@ export async function ensureAttachmentInsights(
     // Sequencial de propósito: um cliente manda dois ou três anexos seguidos, e
     // ler em paralelo só abriria mais conexões ao provedor para ganhar segundos
     // num turno que já tem o debounce de 2,5s na frente.
-    const metadata = await readOne(deps, ctx, kind, message, existing?.attempts ?? 0);
+    if (kind === "audio" && engine === null) engine = await resolveTranscriptionEngine(deps, ctx.organizationId);
+    const metadata = await readOne(deps, ctx, kind, message, existing?.attempts ?? 0, engine ?? "openai");
     result.push({ ...message, metadata });
   }
   return result;
@@ -172,6 +178,7 @@ async function readOne(
   kind: AiAttachmentKind,
   message: ReadableMessage,
   previousAttempts: number,
+  engine: AiTranscriptionEngine,
 ): Promise<unknown> {
   const finish = (status: AiAttachmentStatus, text: string | null, model: string | null) =>
     persist(deps, ctx, message, {
@@ -229,13 +236,15 @@ async function readOne(
   // Documento é lido AQUI: sem provedor, sem custo e sem linha de consumo.
   if (kind === "document") return readDocument(deps, ctx, message, bytes, finish);
 
-  const model = kind === "audio" ? ctx.audio.model : ctx.image.model;
+  let model = kind === "audio" ? ctx.audio.model : ctx.image.model;
   const startedAt = Date.now();
   try {
-    const { text, usage, costMicros } =
+    const read =
       kind === "audio"
-        ? await runTranscription(ctx, message, bytes, duration)
+        ? await runTranscription(deps, ctx, message, bytes, duration, engine)
         : await runVision(ctx, bytes, message.mimeType);
+    const { text, usage, costMicros } = read;
+    model = read.model;
     await chargeUsage(deps, ctx, {
       usageKind: kind === "audio" ? "transcription" : "vision",
       model,
@@ -280,12 +289,63 @@ async function readOne(
   }
 }
 
+/**
+ * Quem transcreve agora: o Whisper do servidor só quando o escritório escolheu
+ * E a VPS tem o serviço declarado. Qualquer dúvida (sem linha de configuração,
+ * banco mudo, serviço não declarado) cai na OpenAI, que é o comportamento de
+ * sempre — escolher o servidor nunca pode deixar o áudio sem leitura.
+ */
+async function resolveTranscriptionEngine(
+  deps: AttachmentReadingDeps,
+  organizationId: string,
+): Promise<AiTranscriptionEngine> {
+  if (!getLocalTranscriber()) return "openai";
+  try {
+    const row = await deps.prisma.aiSettings.findUnique({
+      where: { organizationId },
+      select: { transcriptionEngine: true },
+    });
+    return row?.transcriptionEngine === "local" ? "local" : "openai";
+  } catch {
+    return "openai";
+  }
+}
+
 async function runTranscription(
+  deps: AttachmentReadingDeps,
   ctx: AttachmentContext,
   message: ReadableMessage,
   bytes: Buffer,
   durationSeconds: number | null,
-): Promise<{ text: string; usage: { inputTokens: number; outputTokens: number }; costMicros: number | null }> {
+  engine: AiTranscriptionEngine,
+): Promise<{
+  text: string;
+  usage: { inputTokens: number; outputTokens: number };
+  costMicros: number | null;
+  model: string;
+}> {
+  const local = engine === "local" ? getLocalTranscriber() : null;
+  if (local) {
+    try {
+      const result = await local.transcribe({
+        audio: bytes,
+        language: AI_TRANSCRIPTION_LANGUAGE,
+        timeoutMs: localTranscriptionTimeoutMs(durationSeconds),
+      });
+      // Custo ZERO, e não nulo: aqui o preço é conhecido (não há chamada paga).
+      // Nulo faria o card de saldo contar o áudio como "chamada sem preço".
+      return { text: result.text, usage: { inputTokens: 0, outputTokens: 0 }, costMicros: 0, model: result.model };
+    } catch (err) {
+      // Servidor ocupado, fora do ar ou recusando: o áudio vai para a OpenAI,
+      // para o cliente não ficar sem resposta. O log diz que houve a volta.
+      deps.logger.warn({
+        event: "local_transcription_fallback",
+        messageId: message.id,
+        conversationId: ctx.conversation.id,
+        code: err instanceof LocalTranscriptionError ? err.code : "unexpected",
+      });
+    }
+  }
   const transcription = await ctx.credentials.provider.transcribeAudio({
     apiKey: ctx.credentials.apiKey,
     model: ctx.audio.model,
@@ -302,6 +362,7 @@ async function runTranscription(
     text: transcription.text.trim(),
     usage: transcription.usage,
     costMicros: estimateTranscriptionCostMicros(ctx.audio.model, seconds),
+    model: ctx.audio.model,
   };
 }
 
@@ -309,7 +370,12 @@ async function runVision(
   ctx: AttachmentContext,
   bytes: Buffer,
   mimeType: string | null,
-): Promise<{ text: string; usage: { inputTokens: number; outputTokens: number }; costMicros: number | null }> {
+): Promise<{
+  text: string;
+  usage: { inputTokens: number; outputTokens: number };
+  costMicros: number | null;
+  model: string;
+}> {
   const description = await ctx.credentials.provider.describeImage({
     apiKey: ctx.credentials.apiKey,
     model: ctx.image.model,
@@ -330,6 +396,7 @@ async function runVision(
       description.usage.outputTokens,
       ctx.pricingOverrides,
     ),
+    model: ctx.image.model,
   };
 }
 

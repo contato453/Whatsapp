@@ -2396,6 +2396,12 @@ model AiSettings {
   /// equivalente para DOCUMENTO: o texto de PDF/DOCX/TXT é extraído aqui
   /// dentro, sem chamada paga, então só a capacidade do agente decide.
   describeImages      Boolean        @default(true)
+  /// QUEM transcreve o áudio: "openai" (padrão) ou "local" (o Whisper do
+  /// próprio servidor, ver `services/ai/local-transcriber.ts`). Texto, e não
+  /// enum, como `RolePermission.action`: motor novo não pede migration. Quem
+  /// valida é o Zod da rota, contra `AI_TRANSCRIPTION_ENGINES`. Trocar aqui é
+  /// também o caminho de VOLTA: sem deploy, sem reiniciar nada.
+  transcriptionEngine String         @default("openai")
   /// Abaixo deste saldo ESTIMADO (centavos de dólar) o card de saldo fica em
   /// alerta. Nulo = sem aviso. Não bloqueia nada: quem bloqueia é o
   /// orçamento mensal; isto só avisa que está na hora de recarregar.

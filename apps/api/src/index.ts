@@ -21,6 +21,7 @@ import { MediaRetentionWorker, mediaRetentionRules } from "./services/media-rete
 import { DiskWatcher } from "./services/disk-watcher.js";
 import { SessionScheduleWatcher } from "./services/session-schedule-watcher.js";
 import { createAzevedoOsClient } from "./services/azevedo-os-client.js";
+import { createLocalTranscriber, setLocalTranscriber } from "./services/ai/local-transcriber.js";
 import { createSecretCipher } from "./lib/ai-secrets.js";
 import { AiRuntime } from "./services/ai/runtime.js";
 import { MayaWhatsappService, mayaConfigFromEnv } from "./services/maya-whatsapp.js";
@@ -62,6 +63,14 @@ async function main(): Promise<void> {
       { event: "azevedo_os_integration_disabled", missingVars: azevedoOs.missingVars },
       "Integração com o Azevedo-OS desligada: defina as variáveis que faltam no .env da VPS (ou nos segredos do GitHub, se o deploy por SSH estiver ligado)",
     );
+  }
+
+  // Whisper do próprio servidor (opcional). Sem o endereço, a transcrição
+  // segue na OpenAI e a tela não oferece a troca; com ele, quem escolhe é o
+  // escritório, nas Configurações gerais da IA.
+  setLocalTranscriber(createLocalTranscriber(config.LOCAL_TRANSCRIPTION_URL));
+  if (config.LOCAL_TRANSCRIPTION_URL) {
+    logger.info({ event: "local_transcription_configured" }, "Transcrição local (Whisper) declarada para esta API");
   }
 
   // Cifra da chave de API dos provedores de IA. Sem AI_SECRETS_KEY ela cai
