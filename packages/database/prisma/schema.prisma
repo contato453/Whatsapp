@@ -173,6 +173,7 @@ model User {
   aiAgentsUpdated             AiAgent[]                       @relation("AiAgentUpdatedBy")
   aiAgentVersions             AiAgentVersion[]                @relation("AiAgentVersionCreatedBy")
   aiHandoffTargets            AiAgent[]                       @relation("AiAgentHandoffAssignee")
+  aiAgentConversationsAdded   AiAgentConversation[]           @relation("AiAgentConversationAddedBy")
   aiSessionsEnded             AiSession[]                     @relation("AiSessionEndedBy")
   aiSettingsUpdated           AiSettings[]                    @relation("AiSettingsUpdatedBy")
   aiCreditEntries             AiCreditEntry[]                 @relation("AiCreditEntryCreatedBy")
@@ -563,6 +564,7 @@ model Conversation {
   /// Atendimentos por IA desta conversa (no máximo um ativo por vez —
   /// índice parcial na migration).
   aiSessions             AiSession[]
+  aiAgentLinks           AiAgentConversation[]
   aiUsageLogs            AiUsageLog[]
   /// Oportunidades do CRM abertas a partir desta conversa. A conversa é a
   /// FONTE do contato — o CRM não copia nome, telefone nem empresa.
@@ -2447,6 +2449,11 @@ model AiAgent {
   status              AiAgentStatus @default(draft)
   /// Vale para todos os departamentos (mesma regra de etiqueta/resposta rápida).
   isGeneral           Boolean       @default(false)
+  /// Ligado, o agente só atende as conversas da lista (`AiAgentConversation`),
+  /// além de passar por departamento e tipo de conversa. É o "piloto": pôr a
+  /// IA em poucos grupos escolhidos de um departamento, sem ligá-la no
+  /// departamento inteiro. Desligado (padrão), a lista é ignorada.
+  onlySelectedConversations Boolean @default(false)
   /// Modelo do agente; nulo = padrão do sistema.
   model               String?
   /// Configuração ATUAL (a última salva). Cada gravação que muda algo também
@@ -2468,6 +2475,7 @@ model AiAgent {
   handoffDepartment Department?              @relation("AiAgentHandoffDepartment", fields: [handoffDepartmentId], references: [id], onDelete: SetNull)
   handoffAssignee   User?                    @relation("AiAgentHandoffAssignee", fields: [handoffAssigneeId], references: [id], onDelete: SetNull)
   departments       AiAgentDepartment[]
+  selectedConversations AiAgentConversation[]
   versions          AiAgentVersion[]
   knowledgeSources  AiAgentKnowledgeSource[]
   automations       AiAutomation[]
@@ -2489,6 +2497,25 @@ model AiAgentDepartment {
   @@id([agentId, departmentId])
   @@index([departmentId])
   @@map("ai_agent_departments")
+}
+
+/// As conversas que o agente pode atender quando `onlySelectedConversations`
+/// está ligado (os grupos do piloto). Não é versão do agente: mexer na lista
+/// vale na hora, como os departamentos, e é por isso que tem tabela e não JSON.
+model AiAgentConversation {
+  agentId        String
+  conversationId String
+  /// Quem pôs a conversa na lista (nulo = a pessoa saiu do cadastro).
+  addedById      String?
+  addedAt        DateTime @default(now())
+
+  agent        AiAgent      @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  addedBy      User?        @relation("AiAgentConversationAddedBy", fields: [addedById], references: [id], onDelete: SetNull)
+
+  @@id([agentId, conversationId])
+  @@index([conversationId])
+  @@map("ai_agent_conversations")
 }
 
 /// Foto da configuração no momento de cada gravação. A sessão aponta para a

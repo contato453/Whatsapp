@@ -138,7 +138,7 @@ export function AgentForm({
         </Field>
         <p className="text-xs text-slate-400">
           {AI_AGENT_CONVERSATION_TYPE_HINTS[config.advanced.conversationType]} Ao salvar, os atendimentos em andamento
-          que ficaram de fora são encerrados com a mensagem de contingência e vão para a fila humana.
+          que ficaram de fora são encerrados e vão para a fila humana, sem mensagem ao cliente.
         </p>
       </Section>
 

@@ -11,7 +11,7 @@ import {
 } from "@azvchat/shared";
 import { createSecretCipher } from "../src/lib/ai-secrets.js";
 import { resolveTranscriptionModel } from "../src/services/ai/attachments.js";
-import { AiRuntime } from "../src/services/ai/runtime.js";
+import { AiRuntime, isSilentEndReason } from "../src/services/ai/runtime.js";
 import { interruptAiSessionForHuman } from "../src/services/ai/session.js";
 import { normalizeCompany, type AzevedoOsClient } from "../src/services/azevedo-os-client.js";
 import type { AuditService } from "../src/modules/audit/service.js";
@@ -861,10 +861,11 @@ describe("AiRuntime — desligar alcança quem já está sendo atendido", () => 
     return s.db.rows("aiAutomation")[0] as Record<string, unknown>;
   }
 
-  it("desligar a automação encerra o atendimento que ela abriu, avisando o cliente", async () => {
+  it("desligar a automação encerra o atendimento que ela abriu, sem mensagem ao cliente", async () => {
     const s = await comSessaoAtiva();
     const automation = automacaoDe(s);
     automation.active = false;
+    const enviadasAntes = s.sent.length;
 
     const stopped = await s.runtime.stopSessionsForAutomation({ organizationId: ORG, automationId: automation.id as string });
 
@@ -872,9 +873,25 @@ describe("AiRuntime — desligar alcança quem já está sendo atendido", () => 
     const session = s.db.rows("aiSession")[0];
     expect(session?.status).toBe("stopped");
     expect(session?.endReason).toBe("automation_disabled");
-    // Cortar no meio sem avisar deixaria o cliente falando sozinho: o
-    // encerramento é o mesmo fallback + transferência de sempre.
-    expect(s.sent.at(-1)?.text).toContain("vou encaminhar você para um de nossos atendentes");
+    // Desligar é decisão da equipe: o cliente não recebe o aviso de
+    // contingência (pedido do escritório). A conversa vai para a fila humana
+    // do mesmo jeito, com o resumo em nota interna.
+    expect(s.sent).toHaveLength(enviadasAntes);
+    expect(s.db.rows("internalNote").length).toBeGreaterThan(0);
+  });
+
+  it("todo desligamento feito pela equipe é silencioso; a falha da IA continua avisando", async () => {
+    const silenciosos = [
+      "agent_disabled",
+      "automation_disabled",
+      "flow_disabled",
+      "conversation_type_excluded",
+      "department_excluded",
+      "conversation_not_selected",
+    ] as const;
+    const comAviso = ["provider_error", "message_limit", "duration_limit", "budget_exceeded"] as const;
+    for (const reason of silenciosos) expect(isSilentEndReason(reason)).toBe(true);
+    for (const reason of comAviso) expect(isSilentEndReason(reason)).toBe(false);
   });
 
   it("depois de desligada, a mensagem seguinte do cliente não é mais respondida pela IA", async () => {
@@ -1099,6 +1116,96 @@ describe("AiRuntime — o agente só atende os departamentos marcados nele", () 
     const stopped = await s.runtime.stopSessionsOutsideDepartments({ organizationId: ORG, agentId: s.agentId });
     expect(stopped).toBe(0);
     expect(s.db.rows("aiSession")[0]?.status).toBe("active");
+  });
+});
+
+describe("AiRuntime — conversas do piloto (lista de conversas do agente)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  /** Agente com a restrição ligada; a conversa entra na lista ou não. */
+  function piloto(naLista: boolean) {
+    const s = scenario({ config: (config) => (config.identity.sendGreeting = false) });
+    (s.db.rows("aiAgent")[0] as Record<string, unknown>).onlySelectedConversations = true;
+    if (naLista) s.db.seed("aiAgentConversation", { agentId: s.agentId, conversationId: s.conversationId });
+    return s;
+  }
+
+  it("conversa fora da lista não é atendida, nem chama o provedor", async () => {
+    const s = piloto(false);
+    const fetchMock = mockFetch([], []);
+    vi.stubGlobal("fetch", fetchMock);
+    const message = inbound(s.db, s.conversationId, "Oi");
+    await settle(s.runtime, s, message.id as string);
+    expect(s.db.rows("aiSession")).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("conversa da lista é atendida normalmente", async () => {
+    const s = piloto(true);
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Olá!")], []));
+    const message = inbound(s.db, s.conversationId, "Oi");
+    await settle(s.runtime, s, message.id as string);
+    expect(s.db.rows("aiSession")[0]?.status).toBe("active");
+  });
+
+  it("restrição desligada: a lista é ignorada", async () => {
+    const s = scenario({ config: (config) => (config.identity.sendGreeting = false) });
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Olá!")], []));
+    const message = inbound(s.db, s.conversationId, "Oi");
+    await settle(s.runtime, s, message.id as string);
+    expect(s.db.rows("aiSession")).toHaveLength(1);
+  });
+
+  it("pelo bloco de fluxo também não entra em conversa fora da lista", async () => {
+    const s = piloto(false);
+    const result = await s.runtime.startSessionForFlow({
+      conversationId: s.conversationId,
+      agentId: s.agentId,
+      automationExecutionId: "exec-1",
+    });
+    expect(result).toBeNull();
+    expect(s.db.rows("aiSession")).toHaveLength(0);
+  });
+
+  it("tirar a conversa da lista encerra a IA que já estava atendendo", async () => {
+    const s = piloto(true);
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Olá!")], []));
+    const message = inbound(s.db, s.conversationId, "Oi");
+    await settle(s.runtime, s, message.id as string);
+    s.db.rows("aiAgentConversation").splice(0);
+    const sentBefore = s.sent.length;
+
+    const stopped = await s.runtime.stopSessionsOutsideSelection({ organizationId: ORG, agentId: s.agentId });
+
+    expect(stopped).toBe(1);
+    expect(s.db.rows("aiSession")[0]?.endReason).toBe("conversation_not_selected");
+    // Sem aviso de contingência ao cliente: sair do piloto é arrumação interna.
+    expect(s.sent).toHaveLength(sentBefore);
+    // A equipe recebe o resumo em nota interna, como em qualquer transferência.
+    expect(s.db.rows("internalNote").length).toBeGreaterThan(0);
+  });
+
+  it("o turno seguinte também encerra, se a conversa saiu da lista por fora da rota", async () => {
+    const s = piloto(true);
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Olá!")], []));
+    const first = inbound(s.db, s.conversationId, "Oi");
+    await settle(s.runtime, s, first.id as string);
+    s.db.rows("aiAgentConversation").splice(0);
+
+    const fetchMock = mockFetch([], []);
+    vi.stubGlobal("fetch", fetchMock);
+    const second = inbound(s.db, s.conversationId, "E agora?");
+    await settle(s.runtime, s, second.id as string);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(s.db.rows("aiSession")[0]?.endReason).toBe("conversation_not_selected");
+    expect(s.sent.map((entry) => entry.text)).toEqual(["Olá!"]);
   });
 });
 

@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { Prisma } from "@azvchat/database";
 import {
+  AI_AGENT_MAX_SELECTED_CONVERSATIONS,
   AI_AGENT_STATUSES,
   AI_BUDGET_POLICIES,
   AI_TRANSCRIPTION_ENGINES,
@@ -15,6 +16,9 @@ import {
   AI_USAGE_KINDS,
   AI_USAGE_OUTCOMES,
   AI_USAGE_PERIODS,
+  type AiAgentConversationCandidateDto,
+  type AiAgentConversationDto,
+  type AiAgentConversationsDto,
   type AiAgentDirectoryDto,
   type AiModelDto,
   type AiSettingsDto,
@@ -40,6 +44,7 @@ import { maskApiKey } from "../../lib/ai-secrets.js";
 import { loadAttendanceSettings } from "../../lib/attendance-settings.js";
 import { authenticate, requireRole } from "../../lib/auth.js";
 import { findAccessibleConversation } from "../../lib/conversation-access.js";
+import { resolveConversationPersonNames } from "../../lib/person-profile.js";
 import { assertCanManageResource, auditDepartmentSnapshot, resolveDepartmentTarget } from "../../lib/department-resource.js";
 import { AppError, ForbiddenError, NotFoundError } from "../../lib/errors.js";
 import { loadPermissions, requireAnyPermission, requirePermission } from "../../lib/permissions.js";
@@ -719,7 +724,7 @@ export async function aiRoutes(app: FastifyInstance, deps: AppDeps): Promise<voi
   const agentInclude = {
     departments: { include: { department: true } },
     knowledgeSources: { select: { sourceId: true } },
-    _count: { select: { sessions: true } },
+    _count: { select: { sessions: true, selectedConversations: true } },
   } satisfies Prisma.AiAgentInclude;
 
   async function agentCosts(agentIds: string[]): Promise<Map<string, number>> {
@@ -1035,6 +1040,210 @@ export async function aiRoutes(app: FastifyInstance, deps: AppDeps): Promise<voi
       include: { createdBy: { select: { id: true, name: true } } },
     });
     return { versions: versions.map(serializeAiAgentVersion) };
+  });
+
+  // ---------------------------------------------------------------------
+  // Conversas escolhidas (os grupos do piloto)
+  // ---------------------------------------------------------------------
+  // A lista vale na hora, sem versão, como os departamentos. Quem administra
+  // vê e mexe só nas conversas que enxerga (`conversationScope`): as outras
+  // da lista aparecem como contagem e nunca são tocadas ao gravar, senão a
+  // tela viraria um jeito de ver (ou tirar) grupo de um setor alheio.
+
+  const conversationSelect = {
+    id: true,
+    type: true,
+    title: true,
+    customTitle: true,
+    externalChatId: true,
+    lastMessageAt: true,
+    instance: { select: { name: true } },
+    department: { select: { name: true } },
+  } as const;
+
+  async function conversationTitles(
+    organizationId: string,
+    rows: Array<{ id: string; type: string; title: string | null; customTitle: string | null; externalChatId: string }>,
+  ): Promise<Map<string, string>> {
+    const people = await resolveConversationPersonNames(prisma, organizationId, rows);
+    return new Map(
+      rows.map((row) => [row.id, row.customTitle ?? people.get(row.id) ?? row.title ?? "Conversa sem nome"]),
+    );
+  }
+
+  async function agentConversationsDto(agentId: string, user: FastifyRequest["user"]): Promise<AiAgentConversationsDto> {
+    const agent = await prisma.aiAgent.findUniqueOrThrow({ where: { id: agentId }, select: { onlySelectedConversations: true } });
+    const access = await loadConversationAccess(prisma, user);
+    const visibleIds = new Set(
+      (
+        await prisma.conversation.findMany({
+          where: { AND: [conversationScope(access), { aiAgentLinks: { some: { agentId } } }] },
+          select: { id: true },
+        })
+      ).map((row) => row.id),
+    );
+    const links = await prisma.aiAgentConversation.findMany({
+      where: { agentId },
+      orderBy: { addedAt: "desc" },
+      include: {
+        conversation: { select: conversationSelect },
+        addedBy: { select: { id: true, name: true } },
+      },
+    });
+    const visible = links.filter((link) => visibleIds.has(link.conversationId));
+    const titles = await conversationTitles(user.organizationId, visible.map((link) => link.conversation));
+    const conversations: AiAgentConversationDto[] = visible.map((link) => ({
+      conversationId: link.conversationId,
+      title: titles.get(link.conversationId) ?? "Conversa sem nome",
+      type: link.conversation.type,
+      instanceName: link.conversation.instance?.name ?? null,
+      departmentName: link.conversation.department?.name ?? null,
+      addedAt: link.addedAt.toISOString(),
+      addedBy: link.addedBy ?? null,
+    }));
+    return {
+      onlySelectedConversations: agent.onlySelectedConversations,
+      conversations,
+      hiddenCount: links.length - visible.length,
+    };
+  }
+
+  app.get("/ai/agents/:id/conversations", { preHandler: requirePermission(deps, "ai.agent.manage") }, async (request) => {
+    const { id } = idParams.parse(request.params);
+    await findAgentOr404(id, request.user);
+    return agentConversationsDto(id, request.user);
+  });
+
+  app.get(
+    "/ai/agents/:id/conversation-candidates",
+    { preHandler: requirePermission(deps, "ai.agent.manage") },
+    async (request) => {
+      const { id } = idParams.parse(request.params);
+      const query = z
+        .object({
+          search: z.string().trim().max(100).default(""),
+          type: z.enum(["group", "individual", "any"]).default("group"),
+        })
+        .parse(request.query);
+      await findAgentOr404(id, request.user);
+      const access = await loadConversationAccess(prisma, request.user);
+      const filters: Prisma.ConversationWhereInput[] = [
+        conversationScope(access),
+        { archivedAt: null },
+        { aiAgentLinks: { none: { agentId: id } } },
+      ];
+      if (query.type !== "any") filters.push({ type: query.type });
+      if (query.search) {
+        filters.push({
+          OR: [
+            { customTitle: { contains: query.search, mode: "insensitive" } },
+            { title: { contains: query.search, mode: "insensitive" } },
+          ],
+        });
+      }
+      const rows = await prisma.conversation.findMany({
+        where: { AND: filters },
+        orderBy: { lastMessageAt: { sort: "desc", nulls: "last" } },
+        take: 30,
+        select: conversationSelect,
+      });
+      const titles = await conversationTitles(request.user.organizationId, rows);
+      const candidates: AiAgentConversationCandidateDto[] = rows.map((row) => ({
+        conversationId: row.id,
+        title: titles.get(row.id) ?? "Conversa sem nome",
+        type: row.type,
+        instanceName: row.instance?.name ?? null,
+        departmentName: row.department?.name ?? null,
+        lastMessageAt: row.lastMessageAt?.toISOString() ?? null,
+      }));
+      return { candidates };
+    },
+  );
+
+  const agentConversationsBody = z.object({
+    onlySelectedConversations: z.boolean(),
+    conversationIds: z.array(z.string().uuid()).max(AI_AGENT_MAX_SELECTED_CONVERSATIONS),
+  });
+
+  app.put("/ai/agents/:id/conversations", { preHandler: requirePermission(deps, "ai.agent.manage") }, async (request) => {
+    const { id } = idParams.parse(request.params);
+    const body = agentConversationsBody.parse(request.body);
+    const organizationId = request.user.organizationId;
+    const { agent, accessible } = await findAgentOr404(id, request.user);
+    assertCanManageResource(accessible, { isGeneral: agent.isGeneral, departmentIds: agent.departments.map((link) => link.departmentId) }, agentLabels);
+
+    // Só entra conversa que quem grava enxerga, e da própria organização.
+    const access = await loadConversationAccess(prisma, request.user);
+    const wanted = [...new Set(body.conversationIds)];
+    const allowed = wanted.length
+      ? await prisma.conversation.findMany({
+          where: { AND: [conversationScope(access), { id: { in: wanted } }] },
+          select: { id: true },
+        })
+      : [];
+    if (allowed.length !== wanted.length) {
+      throw new AppError("Uma das conversas escolhidas não existe ou está fora do seu alcance.", 400, "conversation_not_allowed");
+    }
+
+    // As conversas da lista que esta pessoa NÃO enxerga ficam como estão.
+    const current = await prisma.aiAgentConversation.findMany({ where: { agentId: id }, select: { conversationId: true } });
+    const visibleCurrent = new Set(
+      current.length
+        ? (
+            await prisma.conversation.findMany({
+              where: { AND: [conversationScope(access), { id: { in: current.map((link) => link.conversationId) } }] },
+              select: { id: true },
+            })
+          ).map((row) => row.id)
+        : [],
+    );
+    const wantedSet = new Set(wanted);
+    const toRemove = current.map((link) => link.conversationId).filter((cid) => visibleCurrent.has(cid) && !wantedSet.has(cid));
+    const currentSet = new Set(current.map((link) => link.conversationId));
+    const toAdd = wanted.filter((cid) => !currentSet.has(cid));
+    if (current.length - toRemove.length + toAdd.length > AI_AGENT_MAX_SELECTED_CONVERSATIONS) {
+      throw new AppError(
+        `O agente pode ter no máximo ${AI_AGENT_MAX_SELECTED_CONVERSATIONS} conversas escolhidas.`,
+        400,
+        "too_many_conversations",
+      );
+    }
+
+    await prisma.$transaction(async (tx) => {
+      if (toRemove.length) await tx.aiAgentConversation.deleteMany({ where: { agentId: id, conversationId: { in: toRemove } } });
+      if (toAdd.length) {
+        await tx.aiAgentConversation.createMany({
+          data: toAdd.map((conversationId) => ({ agentId: id, conversationId, addedById: request.user.sub, addedAt: new Date() })),
+          skipDuplicates: true,
+        });
+      }
+      if (agent.onlySelectedConversations !== body.onlySelectedConversations) {
+        await tx.aiAgent.update({
+          where: { id },
+          data: { onlySelectedConversations: body.onlySelectedConversations, updatedById: request.user.sub },
+        });
+      }
+    });
+
+    // Tirar da lista (ou ligar a restrição) alcança quem JÁ está sendo
+    // atendido, como desmarcar um departamento.
+    const narrowed = body.onlySelectedConversations && (toRemove.length > 0 || !agent.onlySelectedConversations);
+    const stoppedSessions = narrowed ? await deps.aiRuntime.stopSessionsOutsideSelection({ organizationId, agentId: id }) : 0;
+
+    deps.audit.record({
+      organizationId,
+      userId: request.user.sub,
+      action: "ai.agent_conversations_updated",
+      entityType: "AiAgent",
+      entityId: id,
+      metadata: {
+        onlySelectedConversations: body.onlySelectedConversations,
+        added: toAdd,
+        removed: toRemove,
+        stoppedSessions,
+      },
+    });
+    return { ...(await agentConversationsDto(id, request.user)), stoppedSessions };
   });
 
   const testSchema = z.object({
