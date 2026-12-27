@@ -64,7 +64,7 @@ describe("rotas de IA", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
-        if (url.endsWith("/models")) return new Response(JSON.stringify({ data: [{ id: "gpt-4.1-mini" }, { id: "whisper-1" }] }), { status: 200 });
+        if (url.endsWith("/models")) return new Response(JSON.stringify({ data: [{ id: "gpt-6-luna" }, { id: "whisper-1" }] }), { status: 200 });
         return new Response("{}", { status: 500 });
       }),
     );
@@ -79,7 +79,7 @@ describe("rotas de IA", () => {
       method: "PUT",
       url: "/ai/providers/openai",
       headers: { authorization: `Bearer ${token(ADMIN)}` },
-      payload: { apiKey: "sk-proj-SEGREDOSEGREDOSEGREDO8F2A", defaultModel: "gpt-4.1-mini" },
+      payload: { apiKey: "sk-proj-SEGREDOSEGREDOSEGREDO8F2A", defaultModel: "gpt-6-luna" },
     });
     expect(put.statusCode).toBe(200);
     const body = put.json() as { provider: { status: string; apiKeyHint: string }; test: { ok: boolean } };
@@ -98,7 +98,7 @@ describe("rotas de IA", () => {
 
     const models = await app.inject({ method: "GET", url: "/ai/providers/openai/models", headers: { authorization: `Bearer ${token(ADMIN)}` } });
     const list = (models.json() as { models: Array<{ id: string }>; source: string }).models.map((model) => model.id);
-    expect(list).toContain("gpt-4.1-mini");
+    expect(list).toContain("gpt-6-luna");
     expect(list).not.toContain("whisper-1");
   });
 

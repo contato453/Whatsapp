@@ -8,7 +8,9 @@ import type {
   Department,
 } from "@azvchat/database";
 import {
-  AI_DEFAULT_MODEL,
+  currentAiModel,
+  aiModelRetiresOn,
+  isAiModelRetired,
   aiModelInfo,
   isAiProviderKind,
   type AiAgentDto,
@@ -49,7 +51,10 @@ export function serializeAiProvider(
 export function serializeModels(ids: string[] | null): AiModelDto[] {
   const known = new Map<string, AiModelDto>();
   for (const id of ids ?? []) {
+    // A lista fica horas em cache: o modelo desligado hoje ainda pode estar nela.
+    if (isAiModelRetired(id)) continue;
     const info = aiModelInfo(id);
+    const retiresOn = aiModelRetiresOn(id);
     known.set(id, {
       id,
       label: info?.label ?? id,
@@ -57,6 +62,7 @@ export function serializeModels(ids: string[] | null): AiModelDto[] {
       inputPerMillion: info?.inputPerMillion ?? null,
       outputPerMillion: info?.outputPerMillion ?? null,
       recommended: info?.recommended ?? false,
+      ...(retiresOn ? { retiresOn } : {}),
       fromProvider: true,
     });
   }
@@ -85,7 +91,7 @@ export function serializeAiAgentSummary(
       color: link.department.color,
     })),
     provider: "openai",
-    model: agent.model ?? extras.defaultModel ?? AI_DEFAULT_MODEL,
+    model: currentAiModel(agent.model ?? extras.defaultModel),
     version: agent.currentVersion,
     sessionsCount: agent._count?.sessions ?? 0,
     costMicros: extras.costMicros,

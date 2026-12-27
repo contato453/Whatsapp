@@ -4,11 +4,13 @@ import type { WhatsAppProvider } from "@azvchat/whatsapp";
 import {
   AI_ATTACHMENT_CONTEXT_LABELS,
   defaultAiAgentConfig,
+  estimateTranscriptionCostMicros,
   readAiAttachmentInsight,
   RealtimeEvents,
   type AzevedoOsCompany,
 } from "@azvchat/shared";
 import { createSecretCipher } from "../src/lib/ai-secrets.js";
+import { resolveTranscriptionModel } from "../src/services/ai/attachments.js";
 import { AiRuntime } from "../src/services/ai/runtime.js";
 import { interruptAiSessionForHuman } from "../src/services/ai/session.js";
 import { normalizeCompany, type AzevedoOsClient } from "../src/services/azevedo-os-client.js";
@@ -81,7 +83,7 @@ function mockFetch(queue: Array<() => unknown>, calls: Array<{ url: string; body
       typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
     calls.push({ url, body });
     if (url.endsWith("/models")) {
-      return new Response(JSON.stringify({ data: [{ id: "gpt-4.1-mini" }] }), { status: 200 });
+      return new Response(JSON.stringify({ data: [{ id: "gpt-6-luna" }] }), { status: 200 });
     }
     const next = queue.shift();
     if (!next) throw new Error("fetch simulado sem resposta na fila");
@@ -110,7 +112,7 @@ function scenario(
     provider: "openai",
     apiKeyEncrypted: CIPHER.encrypt("sk-test-1234567890"),
     apiKeyHint: "sk-••••7890",
-    defaultModel: "gpt-4.1-mini",
+    defaultModel: "gpt-6-luna",
     status: "connected",
   });
   if (options.budgetCents != null) {
@@ -127,7 +129,7 @@ function scenario(
     });
   }
   if (options.spentMicros) {
-    db.seed("aiUsageLog", { organizationId: ORG, provider: "openai", model: "gpt-4.1-mini", kind: "chat", outcome: "ok", costMicros: options.spentMicros });
+    db.seed("aiUsageLog", { organizationId: ORG, provider: "openai", model: "gpt-6-luna", kind: "chat", outcome: "ok", costMicros: options.spentMicros });
   }
   const config = defaultAiAgentConfig();
   config.objective = "Qualificar leads.";
@@ -323,11 +325,11 @@ describe("AiRuntime — turno de ponta a ponta", () => {
     expect(tools).toContain("transfer_to_human");
     expect(tools).not.toContain("remove_tag");
 
-    // Consumo registrado com custo estimado (gpt-4.1-mini: 120 in + 30 out).
+    // Consumo registrado com custo estimado (gpt-6-luna: 120 in + 30 out).
     const usage = s.db.rows("aiUsageLog").find((row) => row.kind === "chat");
     expect(usage?.inputTokens).toBe(120);
     expect(usage?.outcome).toBe("ok");
-    expect(usage?.costMicros).toBe(Math.round((120 / 1e6) * 0.4 * 1e6 + (30 / 1e6) * 1.6 * 1e6));
+    expect(usage?.costMicros).toBe(Math.round((120 / 1e6) * 0.1 * 1e6 + (30 / 1e6) * 0.5 * 1e6));
 
     // Tempo real: sessão publicada para a audiência e mensagem nova.
     expect(s.emitted.some((entry) => entry.event === RealtimeEvents.AiSession)).toBe(true);
@@ -391,11 +393,12 @@ describe("AiRuntime — turno de ponta a ponta", () => {
     });
     expect(s.emitted.some((entry) => entry.event === RealtimeEvents.MessageUpdated)).toBe(true);
 
-    // Consumo em linha PRÓPRIA, com custo por minuto (12s de gpt-4o-mini-transcribe).
+    // Consumo em linha PRÓPRIA, com custo por minuto (12s do modelo em vigor).
     const transcription = s.db.rows("aiUsageLog").find((row) => row.kind === "transcription");
-    expect(transcription?.model).toBe("gpt-4o-mini-transcribe");
+    const audioModel = resolveTranscriptionModel(null);
+    expect(transcription?.model).toBe(audioModel);
     expect(transcription?.outcome).toBe("ok");
-    expect(transcription?.costMicros).toBe(Math.round((12 / 60) * 0.003 * 1e6));
+    expect(transcription?.costMicros).toBe(estimateTranscriptionCostMicros(audioModel, 12));
     // O do chat continua separado — somados, mentiriam sobre o custo do turno.
     expect(s.db.rows("aiUsageLog").filter((row) => row.kind === "chat")).toHaveLength(1);
   });

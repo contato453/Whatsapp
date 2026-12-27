@@ -60,10 +60,16 @@ export const AI_PROVIDER_STATUS_LABELS: Record<AiProviderStatus, string> = {
  * e para dar rótulo/finalidade a um id que ele devolve pelado.
  *
  * Preços em DÓLARES POR MILHÃO de tokens, entrada e saída, conforme a tabela
- * pública da OpenAI na data de escrita (set/2026). Custo é ESTIMATIVA: a
+ * pública da OpenAI na data de escrita (dez/2026). Custo é ESTIMATIVA: a
  * tela diz isso, e modelo fora da tabela sai como "sem tabela de preço" em
  * vez de custo zero, que seria mentira mais perigosa. Quem administra pode
  * sobrepor o preço em Consumo e Limites.
+ *
+ * MODELO TEM PRAZO DE VALIDADE. A OpenAI desliga os antigos com data marcada, e
+ * chamada a modelo desligado é erro permanente: a IA larga o cliente no aviso
+ * de contingência. `retiresOn` é essa data, e o modelo antigo CONTINUA no
+ * catálogo depois dela de propósito: é o que permite traduzir a configuração
+ * que ficou para trás (`currentAiModel`) em vez de falhar.
  */
 export interface AiModelInfo {
   id: string;
@@ -75,37 +81,54 @@ export interface AiModelInfo {
   outputPerMillion: number | null;
   /** Recomendado para atendimento (custo/qualidade). */
   recommended?: boolean;
+  /** Dia (AAAA-MM-DD, UTC) em que a OpenAI desliga o modelo; ausente = sem data. */
+  retiresOn?: string;
 }
 
+/**
+ * Os três primeiros aceitam ferramenta (function calling) no endpoint que o
+ * AZVCHAT usa. Terra, Astra e os Sol mais novos (6.1, 6.2) só aceitam pela
+ * Responses API, e por isso não estão aqui nem na lista da tela.
+ */
 export const AI_MODEL_CATALOG: readonly AiModelInfo[] = [
+  {
+    id: "gpt-6-luna",
+    label: "GPT-6 Luna",
+    purpose: "Padrão para atendimento: rápido e o mais barato da linha atual",
+    inputPerMillion: 0.1,
+    outputPerMillion: 0.5,
+    recommended: true,
+  },
+  {
+    id: "gpt-6-sol",
+    label: "GPT-6 Sol",
+    purpose: "Mais capaz em instruções longas e casos delicados; custa 20 vezes mais que o Luna",
+    inputPerMillion: 2,
+    outputPerMillion: 10,
+  },
   {
     id: "gpt-4.1-mini",
     label: "GPT-4.1 mini",
-    purpose: "Equilíbrio entre custo e qualidade — bom padrão para atendimento",
+    purpose: "Geração anterior",
     inputPerMillion: 0.4,
     outputPerMillion: 1.6,
-    recommended: true,
+    retiresOn: "2027-01-14",
   },
   {
     id: "gpt-4.1",
     label: "GPT-4.1",
-    purpose: "Mais capaz em instruções longas e casos delicados; custa mais",
+    purpose: "Geração anterior, mais capaz",
     inputPerMillion: 2,
     outputPerMillion: 8,
-  },
-  {
-    id: "gpt-4.1-nano",
-    label: "GPT-4.1 nano",
-    purpose: "O mais barato e rápido; serve para triagem simples",
-    inputPerMillion: 0.1,
-    outputPerMillion: 0.4,
+    retiresOn: "2027-01-14",
   },
   {
     id: "gpt-4o-mini",
     label: "GPT-4o mini",
-    purpose: "Geração anterior, barato e estável",
+    purpose: "Geração anterior",
     inputPerMillion: 0.15,
     outputPerMillion: 0.6,
+    retiresOn: "2027-01-14",
   },
   {
     id: "gpt-4o",
@@ -113,31 +136,84 @@ export const AI_MODEL_CATALOG: readonly AiModelInfo[] = [
     purpose: "Geração anterior, mais capaz",
     inputPerMillion: 2.5,
     outputPerMillion: 10,
+    retiresOn: "2027-01-14",
   },
   {
     id: "gpt-5-mini",
     label: "GPT-5 mini",
-    purpose: "Raciocínio com custo contido; respostas um pouco mais lentas",
+    purpose: "Já desligado pela OpenAI",
     inputPerMillion: 0.25,
     outputPerMillion: 2,
+    retiresOn: "2026-12-11",
   },
   {
     id: "gpt-5",
     label: "GPT-5",
-    purpose: "Mais capaz da linha; mais lento e mais caro para chat",
+    purpose: "Já desligado pela OpenAI",
     inputPerMillion: 1.25,
     outputPerMillion: 10,
+    retiresOn: "2026-12-11",
   },
   {
     id: "gpt-5-nano",
     label: "GPT-5 nano",
-    purpose: "Menor da linha 5, para classificação e tarefas curtas",
+    purpose: "Já desligado pela OpenAI",
     inputPerMillion: 0.05,
     outputPerMillion: 0.4,
+    retiresOn: "2026-12-11",
+  },
+  {
+    id: "gpt-4.1-nano",
+    label: "GPT-4.1 nano",
+    purpose: "Já desligado pela OpenAI",
+    inputPerMillion: 0.1,
+    outputPerMillion: 0.4,
+    retiresOn: "2026-10-23",
   },
 ];
 
-export const AI_DEFAULT_MODEL = "gpt-4.1-mini";
+export const AI_DEFAULT_MODEL = "gpt-6-luna";
+
+/** "gpt-4.1-2025-04-14" sai do ar junto com "gpt-4.1": a data do id não conta. */
+function withoutSnapshotDate(modelId: string): string {
+  return modelId.replace(/-\d{4}-\d{2}-\d{2}$/, "");
+}
+
+/** Dia em que o modelo (de chat ou de transcrição) sai do ar, ou `null`. */
+export function aiModelRetiresOn(modelId: string): string | null {
+  const id = withoutSnapshotDate(modelId);
+  const info =
+    AI_MODEL_CATALOG.find((model) => model.id === id) ?? AI_TRANSCRIPTION_MODELS.find((model) => model.id === id);
+  return info?.retiresOn ?? null;
+}
+
+export function isAiModelRetired(modelId: string, now: Date = new Date()): boolean {
+  const retiresOn = aiModelRetiresOn(modelId);
+  return retiresOn != null && now.getTime() >= Date.parse(`${retiresOn}T00:00:00Z`);
+}
+
+/** " (sai do ar em 14/01/2027)" para as listas de escolha; vazio sem data. */
+export function aiModelRetirementSuffix(model: { retiresOn?: string }): string {
+  if (!model.retiresOn) return "";
+  const [year, month, day] = model.retiresOn.split("-");
+  return ` (sai do ar em ${day}/${month}/${year})`;
+}
+
+/**
+ * O modelo de CHAT que deve ser chamado agora, a partir do configurado. Antes
+ * da data de desligamento vale a escolha gravada, sem exceção; a partir dela, o
+ * padrão do sistema responde no lugar. É REDE DE SEGURANÇA, e não o caminho da
+ * troca: quem troca é a pessoa, na tela, testando. O que isto impede é o agente
+ * esquecido num modelo morto parar de atender o cliente na virada do dia.
+ *
+ * Toda leitura de modelo configurado passa por aqui, ANTES da chamada, para o
+ * consumo ser registrado com o modelo que de fato respondeu.
+ */
+export function currentAiModel(configured: string | null | undefined, now: Date = new Date()): string {
+  const model = configured?.trim();
+  if (!model || isAiModelRetired(model, now)) return AI_DEFAULT_MODEL;
+  return model;
+}
 
 /** Informação do catálogo para um id de modelo, ou `null` se não conhecemos. */
 export function aiModelInfo(modelId: string): AiModelInfo | null {
@@ -222,30 +298,44 @@ export interface AiTranscriptionModelInfo {
   purpose: string;
   /** USD por minuto de áudio. Nulo = preço desconhecido. */
   perMinute: number | null;
+  /** Mesmo significado do `retiresOn` do modelo de chat. */
+  retiresOn?: string;
 }
 
 export const AI_TRANSCRIPTION_MODELS: readonly AiTranscriptionModelInfo[] = [
   {
     id: "gpt-4o-mini-transcribe",
     label: "GPT-4o mini transcribe",
-    purpose: "Padrão: bom em português falado e o mais barato por minuto",
+    purpose: "Padrão até sair do ar: bom em português falado e o mais barato por minuto",
     perMinute: 0.003,
+    retiresOn: "2027-02-26",
+  },
+  {
+    id: "gpt-transcribe",
+    label: "GPT transcribe",
+    purpose: "Linha atual, mais precisa; substitui os demais a partir de 26/02/2027",
+    perMinute: 0.0045,
   },
   {
     id: "gpt-4o-transcribe",
     label: "GPT-4o transcribe",
     purpose: "Mais preciso em áudio ruim, com ruído ou sotaque carregado; custa o dobro",
     perMinute: 0.006,
+    retiresOn: "2027-02-26",
   },
   {
     id: "whisper-1",
     label: "Whisper",
     purpose: "Geração anterior, estável; serve de alternativa se os novos falharem",
     perMinute: 0.006,
+    retiresOn: "2027-02-26",
   },
 ];
 
 export const AI_DEFAULT_TRANSCRIPTION_MODEL = "gpt-4o-mini-transcribe";
+
+/** Quem assume quando o modelo de transcrição configurado (ou o padrão) sai do ar. */
+export const AI_TRANSCRIPTION_SUCCESSOR = "gpt-transcribe";
 
 /**
  * QUEM transcreve o áudio do cliente: a OpenAI (padrão, paga por minuto) ou o

@@ -3785,6 +3785,23 @@ catálogo local (`AI_MODEL_CATALOG`, com finalidade e preço), marcado como tal.
 pré-pago por API e só informa custo faturado a Admin key — a tela tenta, e sem acesso diz
 "Saldo não disponibilizado pelo provedor" em vez de inventar número.
 
+**MODELO TEM DATA PARA SAIR DO AR, E TROCAR O ID NÃO BASTA.** A OpenAI desliga os antigos com
+data marcada (GPT-4.1 e 4o em 14/01/2027; os de transcrição atuais em 26/02/2027), e chamada a
+modelo desligado é erro permanente: a IA larga o cliente no aviso de contingência. A data mora em
+`retiresOn`, no catálogo do shared, e a tela a mostra ao lado do modelo. Regras: (1) toda leitura
+de modelo configurado passa por `currentAiModel` (chat) ou `resolveTranscriptionModel` (áudio):
+até a véspera vale a escolha gravada, a partir da data responde o sucessor (`gpt-6-luna`,
+`gpt-transcribe`). É rede de segurança para configuração esquecida, não o caminho da troca, que é
+na tela, testando; por isso não há migration mexendo em agente. (2) **Na linha GPT-6,
+`reasoning_effort: "none"` vai sempre explícito** (`openai-provider.ts`): omitido, vale "medium", e
+aí ferramenta e temperatura são recusadas com 400 e o raciocínio consome o teto de saída,
+devolvendo texto VAZIO com 200 na leitura de imagem. (3) Terra, Astra e os Sol 6.1 e 6.2 só aceitam
+ferramenta pela Responses API, que o AZVCHAT não usa, e por isso não aparecem na lista. (4) O
+`gpt-transcribe` recebe o idioma em `languages[]`, não em `language`. (5) Teste que depende do
+modelo em vigor calcula o esperado pelas mesmas funções, senão o CI quebra sozinho no dia do
+desligamento. Coberto por `apps/api/test/openai-models.test.ts`. Fonte das datas:
+https://developers.openai.com/api/docs/deprecations.
+
 **O motor** (`services/ai/runtime.ts`). Ingestão grava a mensagem como sempre → o
 instance-manager avisa `aiRuntime.onInboundMessage` (só `inbound`, só não arquivada) →
 debounce de 2,5s por conversa (duas mensagens rápidas viram um turno) → fila por conversa em

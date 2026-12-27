@@ -20,6 +20,7 @@ import {
   type AiUsageOutcome,
   readAiAttachmentInsight,
   readTeamMemberMark,
+  currentAiModel,
 } from "@azvchat/shared";
 import type { Server } from "socket.io";
 import type { Logger } from "pino";
@@ -853,7 +854,7 @@ export class AiRuntime {
       await this.finishWithFallback(session, conversation, config, "provider_error", null);
       return;
     }
-    const model = config.advanced.model ?? session.agent.model ?? credentials.defaultModel;
+    const model = currentAiModel(config.advanced.model ?? session.agent.model ?? credentials.defaultModel);
 
     // Mensagens recebidas ainda não respondidas (idempotência entre turnos).
     const lastProcessed = session.lastProcessedMessageId
@@ -1951,7 +1952,7 @@ export class AiRuntime {
     const settings = await loadAiSettings(prisma, input.organizationId);
     const credentials = await resolveCredentials(prisma, this.deps.cipher, this.deps.logger, input.organizationId);
     if (!credentials) throw new AiProviderError("invalid_api_key", "O provedor de IA não está conectado.");
-    const model = config.advanced.model ?? input.agent.model ?? credentials.defaultModel;
+    const model = currentAiModel(config.advanced.model ?? input.agent.model ?? credentials.defaultModel);
 
     const [tags, sources, organization, attendance] = await Promise.all([
       loadApplicableTags(prisma, input.organizationId, null),

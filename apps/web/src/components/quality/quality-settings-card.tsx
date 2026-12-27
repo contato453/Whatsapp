@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { QUALITY_SETTINGS_LIMITS } from "@azvchat/shared";
+import { AI_DEFAULT_MODEL, QUALITY_SETTINGS_LIMITS } from "@azvchat/shared";
 import { qualityApi } from "@/lib/api";
 import type { QualitySettingsDto } from "@/lib/types";
 import { Button, Card, Field, Input, Spinner } from "@/components/ui";
@@ -80,7 +80,7 @@ export function QualitySettingsCard({
           />
         </Field>
         <Field label="Modelo da avaliação (em branco usa o padrão do provedor)">
-          <Input value={modelo} onChange={(event) => setModelo(event.target.value)} placeholder="gpt-4.1-mini" />
+          <Input value={modelo} onChange={(event) => setModelo(event.target.value)} placeholder={AI_DEFAULT_MODEL} />
         </Field>
       </div>
       <p className="mt-3 text-xs text-slate-500">

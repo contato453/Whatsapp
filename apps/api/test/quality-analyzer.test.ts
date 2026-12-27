@@ -36,7 +36,7 @@ vi.mock("../src/services/ai/credentials.js", () => ({
     provider: fakeProvider(),
     kind: "openai" as const,
     apiKey: "sk-teste",
-    defaultModel: "gpt-4.1-mini",
+    defaultModel: "gpt-6-luna",
   }),
 }));
 
@@ -153,7 +153,7 @@ function seedRun(
     periodTo: new Date(inicio.getTime() + 3_600_000),
     requestedById: "admin-1",
     requestedByName: "Admin",
-    model: "gpt-4.1-mini",
+    model: "gpt-6-luna",
     conversationCount: 1,
   });
   db.seed("qualityRunItem", { organizationId: ORG, runId: run.id as string, conversationId: CONVERSATION });
@@ -209,7 +209,7 @@ describe("motor do Quality", { timeout: 20_000 }, () => {
       periodTo: new Date("2026-09-02T14:00:00Z"),
       requestedById: "admin-1",
       requestedByName: "Admin",
-      model: "gpt-4.1-mini",
+      model: "gpt-6-luna",
       conversationCount: 1,
     });
     db.seed("qualityRunItem", { organizationId: ORG, runId: segundo.id as string, conversationId: CONVERSATION });
@@ -387,7 +387,7 @@ describe("motor do Quality", { timeout: 20_000 }, () => {
     await analyzer.run(runId);
 
     const item = db.rows("qualityRunItem")[0];
-    expect(item?.model).toBe("gpt-4.1-mini");
+    expect(item?.model).toBe("gpt-6-luna");
     expect(item?.promptChars).toBeGreaterThan(0);
     expect(item?.inputTokens).toBe(1200);
 

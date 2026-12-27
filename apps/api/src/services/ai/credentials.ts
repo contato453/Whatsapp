@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@azvchat/database";
 import type { Logger } from "pino";
-import { AI_DEFAULT_MODEL, type AiProviderKind } from "@azvchat/shared";
+import { currentAiModel, type AiProviderKind } from "@azvchat/shared";
 import type { SecretCipher } from "../../lib/ai-secrets.js";
 import { OpenAiProvider } from "./openai-provider.js";
 import type { AiProvider } from "./provider.js";
@@ -56,6 +56,6 @@ export async function resolveCredentials(
     provider: createAiProvider(kind, logger),
     kind,
     apiKey,
-    defaultModel: config.defaultModel ?? AI_DEFAULT_MODEL,
+    defaultModel: currentAiModel(config.defaultModel),
   };
 }

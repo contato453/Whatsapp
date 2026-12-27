@@ -3,11 +3,14 @@
 import { useEffect, useState } from "react";
 import { Plus, Save, Trash2 } from "lucide-react";
 import {
+  AI_DEFAULT_MODEL,
   AI_MODEL_CATALOG,
   AI_TRANSCRIPTION_ENGINES,
   AI_TRANSCRIPTION_ENGINE_LABELS,
   AI_TRANSCRIPTION_LIMITS,
   AI_TRANSCRIPTION_MODELS,
+  aiModelRetirementSuffix,
+  isAiModelRetired,
   AI_VISION_LIMITS,
   type AiSettingsDto,
   type AiTranscriptionEngine,
@@ -160,9 +163,10 @@ export function GeneralPanel() {
             {AI_TRANSCRIPTION_MODELS.every((model) => model.id !== transcriptionModel) && (
               <option value={transcriptionModel}>{transcriptionModel}</option>
             )}
-            {AI_TRANSCRIPTION_MODELS.map((model) => (
+            {AI_TRANSCRIPTION_MODELS.filter((model) => !isAiModelRetired(model.id)).map((model) => (
               <option key={model.id} value={model.id}>
                 {model.label} — {model.purpose}
+                {aiModelRetirementSuffix(model)}
               </option>
             ))}
           </select>
@@ -206,7 +210,7 @@ export function GeneralPanel() {
           </div>
           {pricing.map((row, index) => (
             <div key={index} className="grid grid-cols-[1fr_8rem_8rem_2.5rem] gap-2">
-              <Input list="ai-model-ids" value={row.model} placeholder="gpt-4.1-mini" onChange={(event) => setPricing(pricing.map((item, i) => (i === index ? { ...item, model: event.target.value } : item)))} />
+              <Input list="ai-model-ids" value={row.model} placeholder={AI_DEFAULT_MODEL} onChange={(event) => setPricing(pricing.map((item, i) => (i === index ? { ...item, model: event.target.value } : item)))} />
               <Input inputMode="decimal" value={row.input} onChange={(event) => setPricing(pricing.map((item, i) => (i === index ? { ...item, input: event.target.value } : item)))} />
               <Input inputMode="decimal" value={row.output} onChange={(event) => setPricing(pricing.map((item, i) => (i === index ? { ...item, output: event.target.value } : item)))} />
               <Button variant="ghost" size="sm" onClick={() => setPricing(pricing.filter((_, i) => i !== index))}>

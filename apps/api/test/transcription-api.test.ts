@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { PrismaClient } from "@azvchat/database";
+import { estimateTranscriptionCostMicros } from "@azvchat/shared";
 import { registerErrorHandler } from "../src/lib/errors.js";
 import { hashReadApiKey } from "../src/modules/integrations/read-api.js";
 import { registerTranscriptionApiRoutes } from "../src/modules/integrations/transcription-api.js";
+import { resolveTranscriptionModel } from "../src/services/ai/attachments.js";
 import type { AppDeps } from "../src/types.js";
 
 /**
@@ -11,6 +13,9 @@ import type { AppDeps } from "../src/types.js";
  * DINHEIRO: chave sem a marca não gasta, o piso do saldo não é invadido, áudio
  * já transcrito não é pago de novo e mensagem de outra organização não entra.
  */
+
+// O modelo padrão troca sozinho quando a OpenAI desligar o de hoje; o preço vai junto.
+const MINUTE_MICROS = estimateTranscriptionCostMicros(resolveTranscriptionModel(null), 60)!;
 
 const transcribeAudio = vi.fn(async () => ({
   text: "O boleto veio errado de novo",
@@ -133,7 +138,7 @@ beforeEach(() => {
     provider: { transcribeAudio },
     kind: "openai",
     apiKey: "sk-x",
-    defaultModel: "gpt-4.1-mini",
+    defaultModel: "gpt-6-luna",
   });
   usage = [];
   audits = [];
@@ -171,8 +176,8 @@ describe("transcrição por chave de máquina", () => {
     ]);
     expect(transcribeAudio).toHaveBeenCalledTimes(1);
     expect(usage).toHaveLength(1);
-    expect(usage[0]).toMatchObject({ kind: "transcription", costMicros: 3000 });
-    expect(body.estimatedSpentUsd).toBe(0.003);
+    expect(usage[0]).toMatchObject({ kind: "transcription", costMicros: MINUTE_MICROS });
+    expect(body.estimatedSpentUsd).toBe(MINUTE_MICROS / 1e6);
     expect(rows[0]!.metadata).toMatchObject({ durationSeconds: 60, audioTranscript: { status: "ok" } });
     expect(JSON.stringify(audits)).not.toContain("boleto");
   });
@@ -211,7 +216,7 @@ describe("transcrição por chave de máquina", () => {
     });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({
-      usdPerMinute: 0.003,
+      usdPerMinute: MINUTE_MICROS / 1e6,
       audios: [
         { messageId: id(1), durationSeconds: 60, hasFile: true, status: "none" },
         { messageId: id(2), status: "ok" },

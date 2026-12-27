@@ -34,7 +34,7 @@ vi.mock("../src/services/ai/credentials.js", () => ({
     provider: fakeProvider(),
     kind: "openai" as const,
     apiKey: "sk-teste",
-    defaultModel: "gpt-4.1-mini",
+    defaultModel: "gpt-6-luna",
   }),
 }));
 
