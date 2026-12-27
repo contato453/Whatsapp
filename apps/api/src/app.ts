@@ -30,6 +30,7 @@ import { automationRoutes } from "./modules/automation/routes.js";
 import { broadcastRoutes } from "./modules/broadcast/routes.js";
 import { aiRoutes } from "./modules/ai/routes.js";
 import { crmRoutes } from "./modules/crm/routes.js";
+import { complaintRoutes } from "./modules/complaints/routes.js";
 import { qualityRoutes } from "./modules/quality/routes.js";
 import { organizationRoutes } from "./modules/organization/routes.js";
 import { systemRoutes } from "./modules/system/routes.js";
@@ -99,6 +100,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     await aiRoutes(instance, deps);
     await crmRoutes(instance, deps);
     await qualityRoutes(instance, deps);
+    await complaintRoutes(instance, deps);
     await organizationRoutes(instance, deps);
     await systemRoutes(instance, deps);
   });

@@ -17,6 +17,7 @@ import { AutomationEngine } from "./services/automation/engine.js";
 import { AutomationWorker } from "./services/automation/worker.js";
 import { FollowUpScheduler } from "./services/follow-up-scheduler.js";
 import { BroadcastWorker } from "./services/broadcast-worker.js";
+import { ComplaintWorker } from "./services/complaints/worker.js";
 import { MediaRetentionWorker, mediaRetentionRules } from "./services/media-retention.js";
 import { DiskWatcher } from "./services/disk-watcher.js";
 import { SessionScheduleWatcher } from "./services/session-schedule-watcher.js";
@@ -250,6 +251,20 @@ async function main(): Promise<void> {
   );
   mediaRetention.start();
 
+  // Agente revisor: lê as conversas de madrugada e manda o relatório de
+  // reclamações. Nasce desligado (ver services/complaints/worker.ts).
+  const complaintWorker = new ComplaintWorker({
+    prisma,
+    provider,
+    io: () => deps.io,
+    logger: logger.child({ module: "complaints" }),
+    storage,
+    audit,
+    aiCipher,
+    webOrigin: config.corsOrigins[0] ?? null,
+  });
+  complaintWorker.start();
+
   // Avisa o administrador na tela quando o disco passa de 90% — o disco
   // lotou em 17/12/2026 sem ninguém ver chegar (ver services/disk-watcher.ts).
   const diskWatcher = new DiskWatcher(
@@ -287,6 +302,7 @@ async function main(): Promise<void> {
       maya.stop();
       mediaRetention.stop();
       diskWatcher.stop();
+      complaintWorker.stop();
       sessionScheduleWatcher.stop();
       aiRuntime.stop();
       await provider.shutdownAll();

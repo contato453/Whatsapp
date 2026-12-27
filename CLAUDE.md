@@ -5223,3 +5223,60 @@ internet e sem usar o login de uma pessoa. Código:
   `metadata.origem`). Mensagem apagada sai sem texto. Usuários saem só como diretório
   (id, nome, papel, status), nunca com e-mail.
 
+
+## 28. Reclamações: o agente revisor
+
+Lê as conversas toda madrugada, separa as RECLAMAÇÕES e, com o envio ligado, manda um
+relatório semanal e o aviso das pesadas em grupos de WhatsApp da equipe. Decidido com o
+Lincoln em dezembro de 2026: só reclamação (qualidade e tempo de resposta são do Quality),
+só os números CS, Implantação e Financeiro, CS e Financeiro sempre separados, e o menor
+custo possível (cerca de US$ 2 por mês nesse recorte, estimativa). **Nasce desligado**, com
+duas chaves independentes: `enabled` (ler) e `sendEnabled` (mandar no WhatsApp).
+
+Contrato e contas em `packages/shared/src/complaints.ts`; leitura em
+`services/complaints/reviewer.ts`; relógio e envio em `services/complaints/worker.ts`;
+material, prompt, resposta, máscara, mensagens e acesso em `lib/complaints/`; rotas em
+`modules/complaints/routes.ts`; tela em `/complaints`. Migration `20261227180000_complaints`.
+
+- **UMA leitura por conversa, sem triagem antes.** Triagem por palavras perde caso, e por IA
+  custa quase o mesmo que a leitura. Áudio do cliente (até 10 min) é transcrito pela mesma
+  `ensureAttachmentInsights`; imagem e documento não são lidos.
+- **A unidade é o CHAT** (`chatKeyOf`): o mesmo grupo em dois números é lido uma vez, com as
+  cópias da mensagem fundidas pelo `externalMessageId`.
+- **Falha nunca perde mensagem.** `ComplaintReadMark` guarda até onde cada chat foi lido e só
+  anda quando a leitura dele deu certo; chat que falhou ou sobrou no teto de custo ganha marca
+  no COMEÇO do período. Sem ela, a noite seguinte pularia o trecho em silêncio.
+- **Quem separa a área é o assunto, não o número.** Na dúvida (`area_certa` falso) vai para o
+  Financeiro, marcada: errar para lá mostra a menos gente.
+- **O que a IA aponta é conferido em código**: referência que não existe, de contexto ou de
+  fala da equipe é descartada, e o trecho citado tem de estar na mensagem. A conversa vai
+  mascarada, delimitada como dado e sem ferramenta. Linha já gravada nunca é sobrescrita
+  (`dedupeKey`): ela pode ter sido conferida por alguém.
+- **Quem vê é uma lista de PESSOAS por área** (`ComplaintViewer`), só supervisor para cima, e
+  não uma chave de permissão: papel não responde "a gerente da CS vê a CS e não o Financeiro".
+  Exceção deliberada ao `conversationScope`: o trecho aparece mesmo para quem não tem o número.
+  O link da conversa segue `access.ts`. Fora da lista tudo é 404. Configurar e testar é
+  `requireRole("admin")`.
+- **A mensagem do grupo também aparece na Inbox**, para quem tem aquele número. Por isso
+  `reportExposure` confere TODAS as cópias do grupo, ao salvar e a cada envio: se quem vê só a
+  CS leria o Financeiro, o envio trava.
+- **Automação interna sai pelo CHIP IA DE LINCOLN** (regra do escritório). O número é o do
+  grupo escolhido; quem escolhe o grupo na tela escolhe o número junto. O envio é
+  `lib/group-notice.ts`, a mesma função do resumo para a supervisão (seção 20).
+- **Um envio, uma linha** em `ComplaintDelivery`, gravada ANTES de mandar. Só falha do WhatsApp
+  é repetida (3 vezes); linha presa em `sending` nunca. Ligar o envio depois da hora espera a
+  próxima semana.
+- **O TESTE** (`POST /complaints/runs`) lê um período passado (até 45 dias, teto de US$ 1),
+  grava com `isTest`, apaga o teste anterior e não mexe em marca, relatório nem WhatsApp.
+  `GET /integrations/read/complaints?test=true` entrega o resultado para comparar com o
+  relatório feito à mão.
+- Tetos: US$ 0,50 por noite; o orçamento mensal da IA também barra. Consumo no tipo próprio
+  `complaints`, nunca em `chat`.
+
+Rotas: `GET /complaints/access`, `GET /complaints`, `POST /complaints/:id/review`,
+`GET|PUT /complaints/settings`, `GET|POST /complaints/runs`. Auditoria:
+`complaints.settings_updated`, `complaints.reviewed`, `complaints.test_requested`,
+`complaints.report_sent`. Sem evento de tempo real: a leitura é de madrugada.
+
+**Ainda não medido**: o acerto da classificação. Antes de ligar o envio, rodar o teste sobre
+23/11 a 23/12/2026 e comparar com o relatório manual.

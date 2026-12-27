@@ -1,13 +1,9 @@
-import type { Prisma, PrismaClient } from "@azvchat/database";
-import { AI_MESSAGE_ORIGIN, RealtimeEvents } from "@azvchat/shared";
+import type { PrismaClient } from "@azvchat/database";
+import { AI_MESSAGE_ORIGIN } from "@azvchat/shared";
 import type { WhatsAppProvider } from "@azvchat/whatsapp";
 import type { Logger } from "pino";
 import type { Server } from "socket.io";
-import { conversationInclude } from "../../lib/conversation-events.js";
-import { resolveConversationPersonName } from "../../lib/person-profile.js";
-import { serializeConversation, serializeMessage } from "../../lib/serialize.js";
-import { conversationAudience } from "../../realtime/socket.js";
-import { buildPreview } from "../message-ingest.js";
+import { postGroupNotice } from "../../lib/group-notice.js";
 
 /**
  * O AVISO À SUPERVISÃO: o resumo que a IA manda, pelo WhatsApp, num grupo da
@@ -109,33 +105,17 @@ export async function sendSupervisionNotice(
       return "no_target";
     }
     if (!deps.provider) return "failed";
-    const result = await deps.provider.sendText(target.whatsappInstanceId, target.externalChatId, input.text);
-    const message = await prisma.message.create({
-      data: {
+    const message = await postGroupNotice(
+      { prisma, io: deps.io, logger, provider: deps.provider },
+      {
         organizationId: input.organizationId,
-        conversationId: target.id,
-        externalMessageId: result.externalMessageId,
-        direction: "outbound",
-        type: "text",
-        content: input.text,
+        target,
+        text: input.text,
         senderName: input.agentName,
-        timestamp: result.timestamp,
-        status: "sent",
-        metadata: { origem: AI_MESSAGE_ORIGIN, aiAgentId: input.agentId, aiAgentName: input.agentName, aiSupervisionNotice: true } as Prisma.InputJsonValue,
+        metadata: { origem: AI_MESSAGE_ORIGIN, aiAgentId: input.agentId, aiAgentName: input.agentName, aiSupervisionNotice: true },
       },
-    });
-    await prisma.conversation.update({
-      where: { id: target.id },
-      data: { lastMessageAt: result.timestamp, lastMessagePreview: buildPreview({ type: "text", content: input.text }) },
-    });
-    const full = await prisma.conversation.findUnique({ where: { id: target.id }, include: conversationInclude });
-    if (full) {
-      const personName = await resolveConversationPersonName(prisma, input.organizationId, full);
-      const room = conversationAudience(input.organizationId, full);
-      deps.io.to(room).emit(RealtimeEvents.MessageNew, { conversation: serializeConversation(full, personName), message: serializeMessage(message) });
-      deps.io.to(room).emit(RealtimeEvents.ConversationUpdated, serializeConversation(full, personName));
-    }
-    logger.info({ event: "ai_supervision_notice_sent", conversationId: target.id, messageId: message.id });
+    );
+    logger.info({ event: "ai_supervision_notice_sent", conversationId: target.id, messageId: message.messageId });
     return "sent";
   } catch (err) {
     logger.warn({ event: "ai_supervision_notice_failed", conversationId: input.targetConversationId, error: String(err) });

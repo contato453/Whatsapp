@@ -1,0 +1,483 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import pino from "pino";
+import type { ComplaintDto } from "@azvchat/shared";
+import { AiProviderError, type AiChatRequest } from "../src/services/ai/provider.js";
+import { ComplaintReviewer } from "../src/services/complaints/reviewer.js";
+import { ComplaintWorker } from "../src/services/complaints/worker.js";
+import { buildHeavyAlert, buildWeeklyReport, lastReportWeek } from "../src/lib/complaints/report.js";
+import { parseComplaintResponse, verifiedExcerpt } from "../src/lib/complaints/response.js";
+import { MemoryPrisma } from "./helpers/memory-prisma.js";
+
+/**
+ * O AGENTE REVISOR de ponta a ponta, com IA e WhatsApp de mentira.
+ *
+ * O que estes casos trancam:
+ *   1. o mesmo grupo em dois números é lido UMA vez;
+ *   2. dúvida de área vai para o Financeiro, nunca para a CS;
+ *   3. falha não perde mensagem: a marca só anda quando a leitura deu certo;
+ *   4. nada sai no WhatsApp com o envio desligado, e ligado sai uma vez só;
+ *   5. quem vê só a CS não recebe o Financeiro nem pela Inbox;
+ *   6. o conteúdo da conversa é dado, e vai mascarado e sem ferramenta.
+ */
+
+const ORG = "org-1";
+const GRUPO = "123@g.us";
+const CS = "chip-cs";
+const FINANCEIRO = "chip-fin";
+const IA_LINCOLN = "chip-ia";
+/** Terça-feira, 04:00 em São Paulo. */
+const MADRUGADA = new Date("2026-12-22T07:00:00Z");
+const MANHA = new Date("2026-12-22T11:05:00Z");
+
+const chats: AiChatRequest[] = [];
+let reply: (request: AiChatRequest) => string | null;
+
+vi.mock("../src/services/ai/credentials.js", () => ({
+  resolveCredentials: async () => ({
+    kind: "openai",
+    apiKey: "sk-teste",
+    defaultModel: "gpt-6-luna",
+    provider: {
+      kind: "openai",
+      chat: async (request: AiChatRequest) => {
+        chats.push(request);
+        return {
+          content: reply(request),
+          toolCalls: [],
+          usage: { inputTokens: 1_000, outputTokens: 200 },
+          finishReason: "stop",
+        };
+      },
+    },
+  }),
+}));
+
+const NADA = JSON.stringify({ reclamacoes: [], atualizacoes: [] });
+
+function complaint(over: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    reclamacoes: [
+      {
+        mensagem: "M1",
+        area: "cs",
+        area_certa: true,
+        gravidade: "pesada",
+        impacto: "prejuizo_ocorrido",
+        motivo: "Guia enviada depois do vencimento",
+        trecho: "a guia veio vencida",
+        situacao: "aberta",
+        como_foi_tratada: null,
+        ...over,
+      },
+    ],
+    atualizacoes: [],
+  });
+}
+
+const userText = (request?: AiChatRequest) =>
+  String(request?.messages.find((message) => message.role === "user")?.content ?? "");
+
+let db: MemoryPrisma;
+let sent: Array<{ instanceId: string; to: string; text: string }>;
+let sendFails: boolean;
+
+function deps() {
+  return {
+    prisma: db.client(),
+    logger: pino({ level: "silent" }),
+    io: () => ({ to: () => ({ emit: () => undefined }) }) as never,
+    storage: {} as never,
+    aiCipher: {} as never,
+    audit: { record: () => undefined } as never,
+    webOrigin: "https://app.exemplo.com.br",
+    provider: {
+      getConnectionStatus: async () => "connected",
+      sendText: async (instanceId: string, to: string, text: string) => {
+        if (sendFails) throw new Error("fora do ar");
+        sent.push({ instanceId, to, text });
+        return { externalMessageId: `out-${sent.length}`, timestamp: new Date() };
+      },
+    } as never,
+  };
+}
+
+function conversation(id: string, chip: string, externalChatId = GRUPO, over: Record<string, unknown> = {}) {
+  db.seed("conversation", {
+    id,
+    organizationId: ORG,
+    whatsappInstanceId: chip,
+    type: externalChatId.endsWith("@g.us") ? "group" : "individual",
+    externalChatId,
+    title: "Padaria Aurora",
+    customTitle: null,
+    externalReference: null,
+    externalSource: null,
+    departmentId: null,
+    assignedUserId: null,
+    ...over,
+  });
+}
+
+function message(conversationId: string, externalMessageId: string, content: string, over: Record<string, unknown> = {}) {
+  const at = new Date("2026-12-21T18:00:00Z");
+  return db.seed("message", {
+    organizationId: ORG,
+    conversationId,
+    externalMessageId,
+    direction: "inbound",
+    type: "text",
+    content,
+    senderExternalId: "cliente@lid",
+    senderName: "Marcos",
+    senderPhone: null,
+    sentByUserId: null,
+    timestamp: at,
+    createdAt: at,
+    mediaUrl: null,
+    deletedAt: null,
+    mimeType: null,
+    filename: null,
+    ...over,
+  });
+}
+
+function settings(over: Record<string, unknown> = {}) {
+  const row = db.seed("complaintSettings", {
+    organizationId: ORG,
+    enabled: true,
+    sendEnabled: false,
+    heavyAlertEnabled: true,
+    reportWeekday: 1,
+    sendTime: "08:00",
+    model: null,
+    excludedConversationIds: [],
+    csConversationId: null,
+    financeiroConversationId: null,
+    lastNightlyDate: null,
+    sendEnabledAt: null,
+    ...over,
+  });
+  for (const instanceId of [CS, FINANCEIRO]) db.seed("complaintMonitoredInstance", { settingsId: row.id, instanceId });
+  return row;
+}
+
+beforeEach(() => {
+  db = new MemoryPrisma();
+  chats.length = 0;
+  sent = [];
+  sendFails = false;
+  reply = () => NADA;
+  db.seed("organization", { id: ORG, name: "Escritório" });
+  for (const id of [CS, FINANCEIRO, IA_LINCOLN]) {
+    db.seed("whatsAppInstance", { id, organizationId: ORG, name: id, phoneNumber: null });
+  }
+});
+
+describe("leitura da noite", { timeout: 20_000 }, () => {
+  it("lê uma vez o grupo que está em dois números e grava a reclamação", async () => {
+    settings();
+    conversation("c1", CS);
+    conversation("c2", FINANCEIRO);
+    message("c1", "m1", "Olha, a guia veio vencida de novo. Meu CPF é 123.456.789-09");
+    message("c2", "m1", "Olha, a guia veio vencida de novo. Meu CPF é 123.456.789-09");
+    reply = () => complaint();
+
+    await new ComplaintWorker(deps()).tick(MADRUGADA);
+
+    expect(chats).toHaveLength(1);
+    expect(userText(chats[0]).match(/guia veio vencida/g)).toHaveLength(1);
+    expect(userText(chats[0])).not.toContain("123.456.789-09");
+    expect(chats[0]?.tools).toEqual([]);
+    const [saved] = db.rows("complaint");
+    expect(db.rows("complaint")).toHaveLength(1);
+    expect(saved).toMatchObject({
+      area: "cs",
+      severity: "pesada",
+      companyName: "Padaria Aurora",
+      complainantName: "Marcos",
+      excerpt: "a guia veio vencida",
+      isTest: false,
+    });
+    expect(db.rows("aiUsageLog")[0]).toMatchObject({ kind: "complaints", outcome: "ok" });
+    expect(db.rows("complaintRun")[0]).toMatchObject({ status: "completed", processedCount: 1, complaintCount: 1 });
+  });
+
+  it("não lê duas vezes no mesmo dia nem relê mensagem já lida", async () => {
+    settings();
+    conversation("c1", CS);
+    message("c1", "m1", "Bom dia");
+    const worker = new ComplaintWorker(deps());
+    await worker.tick(MADRUGADA);
+    await worker.tick(new Date(MADRUGADA.getTime() + 600_000));
+    await worker.tick(new Date(MADRUGADA.getTime() + 86_400_000));
+    expect(db.rows("complaintRun")).toHaveLength(2);
+    expect(chats).toHaveLength(1);
+  });
+
+  it("não começa antes da hora e fica parado quando desligado", async () => {
+    const row = settings();
+    conversation("c1", CS);
+    message("c1", "m1", "Bom dia");
+    await new ComplaintWorker(deps()).tick(new Date("2026-12-22T05:00:00Z"));
+    row.enabled = false;
+    await new ComplaintWorker(deps()).tick(MADRUGADA);
+    expect(db.rows("complaintRun")).toHaveLength(0);
+  });
+
+  it("falha da IA não perde a mensagem: a noite seguinte relê do mesmo ponto", async () => {
+    settings();
+    conversation("c1", CS);
+    message("c1", "m1", "a guia veio vencida");
+    reply = () => {
+      throw new AiProviderError("insufficient_quota", "sem crédito");
+    };
+    const worker = new ComplaintWorker(deps());
+    await worker.tick(MADRUGADA);
+    expect(db.rows("complaintRun")[0]).toMatchObject({ status: "failed", failureReason: "ai_unavailable" });
+
+    reply = () => complaint();
+    await worker.tick(new Date(MADRUGADA.getTime() + 86_400_000));
+    expect(db.rows("complaint")).toHaveLength(1);
+  });
+
+  it("dúvida de área cai no Financeiro, marcada", async () => {
+    settings();
+    conversation("c1", CS);
+    message("c1", "m1", "a guia veio vencida");
+    reply = () => complaint({ area_certa: false });
+    await new ComplaintWorker(deps()).tick(MADRUGADA);
+    expect(db.rows("complaint")[0]).toMatchObject({ area: "financeiro", areaUncertain: true });
+  });
+
+  it("não aceita reclamação apontada para fala da equipe nem para mensagem inventada", async () => {
+    settings();
+    conversation("c1", CS);
+    message("c1", "m1", "Bom dia", { direction: "outbound", sentByUserId: "u1" });
+    message("c1", "m2", "Tudo bem?", { timestamp: new Date("2026-12-21T18:05:00Z") });
+    reply = () => complaint();
+    await new ComplaintWorker(deps()).tick(MADRUGADA);
+    expect(db.rows("complaint")).toHaveLength(0);
+  });
+
+  it("fica de fora: departamento interno, grupo de destino e conversa excluída", async () => {
+    db.seed("department", { id: "interno", organizationId: ORG, name: "Equipe", isInternal: true });
+    settings({ csConversationId: "destino", excludedConversationIds: ["fora"] });
+    conversation("destino", IA_LINCOLN, "quality@g.us");
+    conversation("destino-copia", CS, "quality@g.us");
+    conversation("fora", CS, "fora@g.us");
+    conversation("equipe", CS, "equipe@g.us", { departmentId: "interno" });
+    for (const id of ["destino-copia", "fora", "equipe"]) message(id, `m-${id}`, "a guia veio vencida");
+    await new ComplaintWorker(deps()).tick(MADRUGADA);
+    expect(chats).toHaveLength(0);
+  });
+
+  it("resposta da equipe na noite seguinte fecha a reclamação em aberto", async () => {
+    settings();
+    conversation("c1", CS);
+    message("c1", "m1", "a guia veio vencida");
+    reply = () => complaint();
+    const worker = new ComplaintWorker(deps());
+    await worker.tick(MADRUGADA);
+
+    const dia2 = new Date("2026-12-22T15:00:00Z");
+    message("c1", "m2", "Guia nova enviada, juros por nossa conta", {
+      direction: "outbound",
+      sentByUserId: "u1",
+      timestamp: dia2,
+      createdAt: dia2,
+    });
+    reply = () =>
+      JSON.stringify({
+        reclamacoes: [],
+        atualizacoes: [{ registro: "R1", situacao: "resolvida", insistiu: false, como_foi_tratada: "Guia reemitida" }],
+      });
+    await worker.tick(new Date(MADRUGADA.getTime() + 86_400_000));
+    expect(db.rows("complaint")).toHaveLength(1);
+    expect(db.rows("complaint")[0]).toMatchObject({ situation: "resolvida", outcome: "Guia reemitida" });
+  });
+
+  it("leitura interrompida por reinício é retomada no mesmo dia", async () => {
+    settings({ lastNightlyDate: "2026-12-22" });
+    db.seed("complaintRun", {
+      organizationId: ORG,
+      kind: "nightly",
+      status: "running",
+      periodFrom: new Date("2026-12-21T07:00:00Z"),
+      periodTo: MADRUGADA,
+      startedAt: MADRUGADA,
+    });
+    const worker = new ComplaintWorker(deps());
+    await worker.recoverInterrupted();
+    await worker.tick(new Date(MADRUGADA.getTime() + 600_000));
+    expect(db.rows("complaintRun").map((run) => run.status)).toEqual(["failed", "completed"]);
+  });
+});
+
+describe("teste sobre período passado", () => {
+  it("grava à parte, não mexe nas marcas e substitui o teste anterior", async () => {
+    settings({ enabled: false });
+    conversation("c1", CS);
+    message("c1", "m1", "a guia veio vencida");
+    reply = () => complaint();
+    const reviewer = new ComplaintReviewer(deps());
+    for (let i = 0; i < 2; i += 1) {
+      const id = await reviewer.start({
+        organizationId: ORG,
+        kind: "test",
+        from: new Date("2026-12-20T03:00:00Z"),
+        to: new Date("2026-12-22T03:00:00Z"),
+      });
+      await reviewer.execute(id);
+    }
+    expect(db.rows("complaint")).toHaveLength(1);
+    expect(db.rows("complaint")[0]?.isTest).toBe(true);
+    expect(db.rows("complaintReadMark")).toHaveLength(0);
+  });
+});
+
+describe("envio aos grupos", () => {
+  const enviar = {
+    sendEnabled: true,
+    sendEnabledAt: new Date("2026-12-10T12:00:00Z"),
+    lastNightlyDate: "2026-12-22",
+    csConversationId: "quality",
+    financeiroConversationId: "relatorio",
+  };
+
+  function registrada(area: string, over: Record<string, unknown> = {}) {
+    const at = new Date("2026-12-22T07:01:00Z");
+    return db.seed("complaint", {
+      organizationId: ORG,
+      isTest: false,
+      chatKey: GRUPO,
+      dedupeKey: `${area}-${Math.random()}`,
+      conversationId: null,
+      area,
+      areaUncertain: false,
+      severity: "pesada",
+      impact: "prejuizo_ocorrido",
+      situation: "aberta",
+      companyKey: GRUPO,
+      companyName: "Padaria Aurora",
+      complainantName: "Marcos",
+      reason: "Guia vencida",
+      excerpt: "a guia veio vencida",
+      handledByName: null,
+      outcome: null,
+      repeatCount: 0,
+      fromAudio: false,
+      occurredAt: new Date("2026-12-18T18:00:00Z"),
+      reviewStatus: "pending",
+      reviewNote: null,
+      reviewedAt: null,
+      reviewedByUserId: null,
+      alertedAt: null,
+      createdAt: at,
+      ...over,
+    });
+  }
+
+  beforeEach(() => {
+    conversation("quality", IA_LINCOLN, "quality@g.us");
+    conversation("relatorio", IA_LINCOLN, "relatorio@g.us");
+  });
+
+  it("nada sai com o envio desligado", async () => {
+    settings({ ...enviar, sendEnabled: false });
+    registrada("cs");
+    await new ComplaintWorker(deps()).tick(MANHA);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("cada área vai para o grupo dela, pelo número do grupo, uma vez só", async () => {
+    settings(enviar);
+    registrada("cs");
+    registrada("financeiro");
+    registrada("cs", { severity: "leve" });
+    registrada("cs", { reviewStatus: "discarded" });
+    const worker = new ComplaintWorker(deps());
+    await worker.tick(MANHA);
+    await worker.tick(new Date(MANHA.getTime() + 300_000));
+    const alertas = sent.filter((item) => item.text.startsWith("*Reclamação pesada"));
+    expect(alertas.map((item) => [item.instanceId, item.to])).toEqual([
+      [IA_LINCOLN, "quality@g.us"],
+      [IA_LINCOLN, "relatorio@g.us"],
+    ]);
+    // Terça ainda está no prazo do relatório de segunda: um por área.
+    expect(sent.filter((item) => item.text.startsWith("*Reclamações")).map((item) => item.to)).toEqual([
+      "quality@g.us",
+      "relatorio@g.us",
+    ]);
+  });
+
+  it("falha do WhatsApp é tentada de novo; envio ligado depois da hora espera a próxima semana", async () => {
+    settings({ ...enviar, sendEnabledAt: new Date("2026-12-22T00:00:00Z") });
+    registrada("cs");
+    sendFails = true;
+    const worker = new ComplaintWorker(deps());
+    await worker.tick(MANHA);
+    expect(sent).toHaveLength(0);
+    sendFails = false;
+    await worker.tick(new Date(MANHA.getTime() + 300_000));
+    expect(sent.map((item) => item.text.split("\n")[0])).toEqual(["*Reclamação pesada: CS*"]);
+  });
+
+  it("não manda o Financeiro para um grupo que a gerente da CS lê no AZVCHAT", async () => {
+    const row = settings(enviar);
+    db.seed("user", { id: "gerente", organizationId: ORG, name: "Gerente", role: "manager", status: "active" });
+    db.seed("userWhatsAppInstance", { userId: "gerente", whatsappInstanceId: IA_LINCOLN });
+    db.seed("complaintViewer", { settingsId: row.id, userId: "gerente", areas: ["cs"], reviewAreas: ["cs"] });
+    registrada("cs");
+    registrada("financeiro");
+    await new ComplaintWorker(deps()).tick(MANHA);
+    expect(new Set(sent.map((item) => item.to))).toEqual(new Set(["quality@g.us"]));
+  });
+});
+
+describe("mensagens", () => {
+  const item = (over: Partial<ComplaintDto> = {}): ComplaintDto => ({
+    id: "1",
+    area: "cs",
+    areaUncertain: false,
+    severity: "pesada",
+    impact: "prejuizo_ocorrido",
+    situation: "aberta",
+    reviewStatus: "pending",
+    reviewNote: null,
+    reviewedByName: null,
+    reviewedAt: null,
+    companyName: "Padaria Aurora",
+    complainantName: "Marcos",
+    reason: "Multa de R$ 1.250,00 por guia vencida",
+    excerpt: "me liga no (21) 98888-7777",
+    handledByName: null,
+    outcome: null,
+    repeatCount: 0,
+    fromAudio: false,
+    occurredAt: "2026-12-18T18:00:00Z",
+    conversationId: "c1",
+    instanceName: null,
+    ...over,
+  });
+
+  it("aviso: rótulo em negrito, linha em branco entre campos, sem valor nem telefone", () => {
+    const text = buildHeavyAlert(item(), "https://app/inbox/c1");
+    expect(text.split("\n\n").every((field) => field.startsWith("*"))).toBe(true);
+    expect(text).not.toContain("1.250");
+    expect(text).not.toContain("98888");
+  });
+
+  it("relatório sem reclamação diz isso, e avisa quando a leitura ficou incompleta", () => {
+    const week = lastReportWeek(MANHA, "America/Sao_Paulo", 1);
+    expect(week.label).toBe("14/12 a 20/12");
+    const empty = { total: 0, heavy: 0, light: 0, open: 0, confirmed: 0, top: [], companies: [] };
+    const text = buildWeeklyReport({ area: "cs", week, summary: empty, incomplete: true, link: null });
+    expect(text).toContain("nenhuma reclamação encontrada");
+    expect(text).toContain("*Atenção:*");
+  });
+
+  it("resposta fora do formato é recusada e trecho inventado não vira citação", () => {
+    expect(parseComplaintResponse("Claro! Tudo certo.")).toBeNull();
+    expect(verifiedExcerpt("vocês são péssimos", "a guia veio vencida")).toBe("a guia veio vencida");
+  });
+});

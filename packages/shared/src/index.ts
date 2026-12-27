@@ -23,6 +23,7 @@ export * from "./message-history.js";
 export * from "./message-media.js";
 export * from "./poll.js";
 export * from "./quality.js";
+export * from "./complaints.js";
 export * from "./message-quote.js";
 export * from "./permissions.js";
 export * from "./phone.js";
