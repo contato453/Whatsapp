@@ -1,6 +1,5 @@
 import type { Prisma, PrismaClient } from "@azvchat/database";
 import {
-  AI_DEFAULT_TRANSCRIPTION_MODEL,
   RealtimeEvents,
   estimateCostMicros,
   resolvePermission,
@@ -29,7 +28,7 @@ import { loadQualitySettings, type QualitySettingsView } from "../../lib/quality
 import { serializeQualityRun } from "../../lib/serialize.js";
 import { orgRoom, userRoom } from "../../realtime/socket.js";
 import { loadOrganizationPermissions } from "../../lib/permissions.js";
-import { ensureAttachmentInsights } from "../ai/attachments.js";
+import { ensureAttachmentInsights, resolveTranscriptionModel } from "../ai/attachments.js";
 import { loadBudgetState, loadAiSettings, type AiSettingsView } from "../ai/budget.js";
 import { resolveCredentials, type ResolvedCredentials } from "../ai/credentials.js";
 import { AiProviderError } from "../ai/provider.js";
@@ -343,7 +342,7 @@ export class QualityAnalyzer {
         pricingOverrides: aiSettings.pricingOverrides,
         audio: {
           enabled: true,
-          model: aiSettings.transcriptionModel ?? AI_DEFAULT_TRANSCRIPTION_MODEL,
+          model: resolveTranscriptionModel(aiSettings.transcriptionModel),
         },
         // A avaliação não recebe mídia, então descrever imagem e abrir documento
         // seria chamada paga sem destino.

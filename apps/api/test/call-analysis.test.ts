@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import pino from "pino";
 import type { AiChatRequest, AiChatResult, AiTranscriptionRequest } from "../src/services/ai/provider.js";
 import { MemoryPrisma } from "./helpers/memory-prisma.js";
@@ -111,7 +111,20 @@ beforeEach(() => {
   fetches = 0;
 });
 
+afterEach(() => vi.useRealTimers());
+
 describe("análise da gravação de ligação", () => {
+  it.each([
+    ["2027-02-25T23:59:59Z", "gpt-4o-mini-transcribe"],
+    ["2027-02-26T00:00:00Z", "gpt-transcribe"],
+  ])("em %s transcreve com %s, sem ninguém trocar nada", async (now, model) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(now) });
+    const { db, run } = await setup();
+    await run();
+    expect(calls.transcriptions.map((request) => request.model)).toEqual([model, model, model]);
+    expect(db.rows("callAnalysis")[0]?.transcriptModel).toBe(model);
+  });
+
   it("transcreve os pedaços na ordem, resume e grava", async () => {
     const { db, run } = await setup();
     const result = await run();
