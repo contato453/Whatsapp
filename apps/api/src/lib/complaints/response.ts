@@ -1,15 +1,20 @@
-import { COMPLAINT_AREAS, COMPLAINT_IMPACTS, COMPLAINT_SEVERITIES, COMPLAINT_SITUATIONS } from "@azvchat/shared";
+import { COMPLAINT_AREAS, COMPLAINT_FACTS, COMPLAINT_SITUATIONS, type ComplaintFact } from "@azvchat/shared";
 import { z } from "zod";
 
 /** Texto comprido demais é cortado; vazio vira nulo. */
 const short = (max: number) => z.string().transform((value) => value.trim().replace(/[—–]/g, "-").slice(0, max));
 
+/** Fato fora da lista é ignorado: um código inventado não pode custar a leitura inteira. */
+const facts = z
+  .array(z.string())
+  .default([])
+  .transform((list) => COMPLAINT_FACTS.filter((fact): fact is ComplaintFact => list.includes(fact)));
+
 const complaintSchema = z.object({
   mensagem: z.string().trim(),
   area: z.enum(COMPLAINT_AREAS),
   area_certa: z.boolean().default(true),
-  gravidade: z.enum(COMPLAINT_SEVERITIES),
-  impacto: z.enum(COMPLAINT_IMPACTS),
+  fatos: facts,
   situacao: z.enum(COMPLAINT_SITUATIONS),
   motivo: short(200).refine((value) => value.length > 0),
   trecho: z.string().default(""),
@@ -30,16 +35,41 @@ const responseSchema = z.object({
 
 export type ComplaintAiResponse = z.infer<typeof responseSchema>;
 
+const checkSchema = z.object({
+  conferencia: z
+    .array(
+      z.object({
+        candidata: z.string().trim(),
+        confirma: z.boolean(),
+        repete: z.string().trim().nullish(),
+        fatos: facts,
+        area: z.enum(COMPLAINT_AREAS),
+        area_certa: z.boolean().default(true),
+      }),
+    )
+    .max(40),
+});
+
+export type ComplaintCheckResponse = z.infer<typeof checkSchema>;
+
 /**
  * Resposta fora do formato é DESCARTADA inteira, e a conversa fica para a
  * próxima noite: reclamação sem gravidade ou sem área gravada em silêncio
  * faria o relatório somar errado sem ninguém ver.
  */
 export function parseComplaintResponse(raw: string | null): ComplaintAiResponse | null {
+  return parseJson(raw, responseSchema);
+}
+
+export function parseCheckResponse(raw: string | null): ComplaintCheckResponse | null {
+  return parseJson(raw, checkSchema);
+}
+
+function parseJson<T extends z.ZodTypeAny>(raw: string | null, schema: T): z.output<T> | null {
   if (!raw) return null;
   const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
   try {
-    const parsed = responseSchema.safeParse(JSON.parse(cleaned));
+    const parsed = schema.safeParse(JSON.parse(cleaned));
     return parsed.success ? parsed.data : null;
   } catch {
     return null;
@@ -62,4 +92,18 @@ export function verifiedExcerpt(quote: string, source: string): string {
     if (at >= 0) return text.slice(at, at + Math.min(wanted.length, EXCERPT_MAX));
   }
   return text.length > EXCERPT_MAX ? `${text.slice(0, EXCERPT_MAX - 1).trimEnd()}…` : text;
+}
+
+/**
+ * TRAVA DO FINANCEIRO: o texto fala do que o cliente paga ao escritório, então
+ * a reclamação é tratada como restrita, diga a IA o que disser. No primeiro
+ * teste ela pôs na CS um acerto de contas de encerramento, e quem vê só a CS
+ * leria. Errar para cá mostra a menos gente. "O financeiro" sozinho fica de
+ * fora da lista: quase sempre é o do próprio cliente.
+ */
+const OFFICE_MONEY =
+  /honor[aá]ri(?!.{0,20}sucumb)|mensalidade|setor financeiro|(pedir|pedi|retorno|falar|falei|contato)( \w+){0,2} (ao|do|com o) financeiro|inadimpl|ressarc|reembols|taxas? que (eu )?paguei|(desconta|descontem|abat[ea]m?) (d[aeo]s?|o|a) |valor (que|do que) (eu )?pago a voc[eê]s|boleto (de|da) (voc[eê]s|azevedo|contabilidade)/i;
+
+export function mentionsOfficeMoney(...texts: Array<string | null | undefined>): boolean {
+  return texts.some((text) => text != null && OFFICE_MONEY.test(text));
 }

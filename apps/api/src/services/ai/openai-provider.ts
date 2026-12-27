@@ -252,7 +252,8 @@ export class OpenAiProvider implements AiProvider {
       max_completion_tokens: request.maxOutputTokens,
     };
     const effort = reasoningEffortFor(request.model);
-    if (effort) body.reasoning_effort = effort;
+    const reasoning = effort && request.reasoning && request.tools.length === 0 ? request.reasoning : null;
+    if (effort) body.reasoning_effort = reasoning ?? effort;
     if (request.tools.length > 0) {
       body.tools = request.tools.map((tool) => ({
         type: "function",
@@ -260,7 +261,7 @@ export class OpenAiProvider implements AiProvider {
       }));
       body.tool_choice = "auto";
     }
-    if (request.temperature != null && supportsTemperature(request.model)) {
+    if (request.temperature != null && !reasoning && supportsTemperature(request.model)) {
       body.temperature = request.temperature;
     }
     const post = () =>

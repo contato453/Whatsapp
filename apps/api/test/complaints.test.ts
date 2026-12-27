@@ -32,6 +32,7 @@ const MANHA = new Date("2026-12-22T11:05:00Z");
 const chats: AiChatRequest[] = [];
 const transcriptions: string[] = [];
 let reply: (request: AiChatRequest) => string | null;
+let check: (request: AiChatRequest) => string | null;
 
 vi.mock("../src/services/ai/credentials.js", () => ({
   resolveCredentials: async () => ({
@@ -42,8 +43,9 @@ vi.mock("../src/services/ai/credentials.js", () => ({
       kind: "openai",
       chat: async (request: AiChatRequest) => {
         chats.push(request);
+        const checking = String(request.messages[1]?.content).includes("Candidatas:");
         return {
-          content: reply(request),
+          content: checking ? check(request) : reply(request),
           toolCalls: [],
           usage: { inputTokens: 1_000, outputTokens: 200 },
           finishReason: "stop",
@@ -66,8 +68,7 @@ function complaint(over: Record<string, unknown> = {}): string {
         mensagem: "M1",
         area: "cs",
         area_certa: true,
-        gravidade: "pesada",
-        impacto: "prejuizo_ocorrido",
+        fatos: ["vencido_ou_vence_hoje"],
         motivo: "Guia enviada depois do vencimento",
         trecho: "a guia veio vencida",
         situacao: "aberta",
@@ -76,6 +77,26 @@ function complaint(over: Record<string, unknown> = {}): string {
       },
     ],
     atualizacoes: [],
+  });
+}
+
+const isCheck = (request: AiChatRequest) => userText(request).includes("Candidatas:");
+/** Só as leituras: a conferência é outra chamada, com o próprio prompt. */
+const reads = () => chats.filter((request) => !isCheck(request));
+
+function verdict(over: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    conferencia: [
+      {
+        candidata: "C1",
+        confirma: true,
+        repete: null,
+        fatos: ["vencido_ou_vence_hoje"],
+        area: "cs",
+        area_certa: true,
+        ...over,
+      },
+    ],
   });
 }
 
@@ -173,6 +194,7 @@ beforeEach(() => {
   sent = [];
   sendFails = false;
   reply = () => NADA;
+  check = () => verdict();
   db.seed("organization", { id: ORG, name: "Escritório" });
   for (const id of [CS, FINANCEIRO, IA_LINCOLN]) {
     db.seed("whatsAppInstance", { id, organizationId: ORG, name: id, phoneNumber: null });
@@ -190,7 +212,7 @@ describe("leitura da noite", { timeout: 20_000 }, () => {
 
     await new ComplaintWorker(deps()).tick(MADRUGADA);
 
-    expect(chats).toHaveLength(1);
+    expect(reads()).toHaveLength(1);
     expect(userText(chats[0]).match(/guia veio vencida/g)).toHaveLength(1);
     expect(userText(chats[0])).not.toContain("123.456.789-09");
     expect(chats[0]?.tools).toEqual([]);
@@ -278,6 +300,92 @@ describe("leitura da noite", { timeout: 20_000 }, () => {
     reply = () => complaint({ area_certa: false });
     await new ComplaintWorker(deps()).tick(MADRUGADA);
     expect(db.rows("complaint")[0]).toMatchObject({ area: "financeiro", areaUncertain: true });
+  });
+
+  it("discordância de área entre as duas passadas, ou dinheiro do escritório no texto, cai no Financeiro", async () => {
+    settings();
+    conversation("c1", CS);
+    conversation("c2", CS, "outro@g.us");
+    message("c1", "m1", "a guia veio vencida");
+    message("c2", "m2", "Desconta das taxas que paguei repetidas por falta de atenção de vocês");
+    reply = (request) => complaint(userText(request).includes("taxas") ? { trecho: "Desconta das taxas" } : {});
+    check = (request) => verdict(userText(request).includes("taxas") ? {} : { area: "financeiro" });
+    await new ComplaintWorker(deps()).tick(MADRUGADA);
+    expect(db.rows("complaint").map((row) => [row.area, row.areaUncertain])).toEqual([
+      ["financeiro", true],
+      ["financeiro", true],
+    ]);
+  });
+
+  it("a conferência tira o que não é reclamação e define a gravidade pelos fatos", async () => {
+    settings();
+    conversation("c1", CS);
+    conversation("c2", CS, "outro@g.us");
+    message("c1", "m1", "Pode me mandar a guia?");
+    message("c2", "m2", "Os contracheques vieram com o nome errado");
+    reply = () => complaint({ trecho: "" });
+    check = (request) => verdict(userText(request).includes("Pode me mandar") ? { confirma: false } : { fatos: [] });
+    await new ComplaintWorker(deps()).tick(MADRUGADA);
+    expect(db.rows("complaint")).toHaveLength(1);
+    expect(db.rows("complaint")[0]).toMatchObject({ severity: "leve", impact: "incomodo", messageId: expect.any(String) });
+  });
+
+  it("conferência que falha não perde a reclamação", async () => {
+    settings();
+    conversation("c1", CS);
+    message("c1", "m1", "a guia veio vencida");
+    reply = () => complaint();
+    check = () => "não sei";
+    await new ComplaintWorker(deps()).tick(MADRUGADA);
+    expect(db.rows("complaint")[0]).toMatchObject({ severity: "pesada", impact: "risco_prejuizo" });
+    expect(db.rows("complaintRun")[0]).toMatchObject({ status: "completed" });
+  });
+
+  it("queixa repetida soma na que já existe, mesmo resolvida", async () => {
+    settings();
+    conversation("c1", CS);
+    message("c1", "m1", "a guia veio vencida");
+    reply = () => complaint({ situacao: "resolvida" });
+    const worker = new ComplaintWorker(deps());
+    await worker.tick(MADRUGADA);
+    const dia2 = new Date("2026-12-22T15:00:00Z");
+    message("c1", "m2", "a guia veio vencida, lembra?", { timestamp: dia2, createdAt: dia2 });
+    reply = () => complaint();
+    check = () => verdict({ repete: "R1" });
+    await worker.tick(new Date(MADRUGADA.getTime() + 86_400_000));
+    expect(db.rows("complaint")).toHaveLength(1);
+    expect(db.rows("complaint")[0]).toMatchObject({ repeatCount: 1, situation: "aberta" });
+  });
+
+  it("lê com o modelo padrão, confere com o escolhido, e raciocina só na primeira tentativa", async () => {
+    settings({ model: "gpt-6-sol" });
+    conversation("c1", CS);
+    message("c1", "m1", "a guia veio vencida");
+    let calls = 0;
+    reply = () => ((calls += 1) === 1 ? "cortado" : complaint());
+    await new ComplaintWorker(deps()).tick(MADRUGADA);
+    expect(chats.map((request) => [request.model, request.reasoning])).toEqual([
+      ["gpt-6-luna", "low"],
+      ["gpt-6-luna", undefined],
+      ["gpt-6-sol", "low"],
+    ]);
+  });
+
+  it("mensagem da equipe que chega como recebida não é fala de cliente", async () => {
+    db.seed("user", { id: "u9", organizationId: ORG, name: "Azevedo Assessoria", status: "active" });
+    db.seed("user", { id: "u8", organizationId: ORG, name: "Gerlaine Pontes", status: "inactive" });
+    settings({ excludedConversationIds: ["interna"] });
+    conversation("interna", CS, "777@lid", { title: "Renata Gaio" });
+    conversation("c1", CS);
+    const de = (id: string, content: string, over: Record<string, unknown>) =>
+      message("c1", id, content, { senderExternalId: `${id}@lid`, ...over });
+    de("m1", "Segue a guia", { senderName: "Azevedo Assessoria Empresarial" });
+    de("m2", "*Gerlaine Pontes:*\nJá verifico", { senderName: null });
+    de("m3", "Falo com o DP", { senderExternalId: "777@lid", senderName: "Rê" });
+    de("m4", "*Priscila*: ainda não recebi", { senderName: "ANF" });
+    await new ComplaintWorker(deps()).tick(MADRUGADA);
+    const lines = userText(chats[0]).split("\n").filter((line) => /^M\d/.test(line));
+    expect(lines.map((line) => line.split(" | ")[2]?.split(":")[0])).toEqual(["Equipe", "Equipe", "Equipe", "Cliente 1"]);
   });
 
   it("não aceita reclamação apontada para fala da equipe nem para mensagem inventada", async () => {

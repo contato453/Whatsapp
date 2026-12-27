@@ -39,6 +39,47 @@ export const COMPLAINT_IMPACT_LABELS: Record<ComplaintImpact, string> = {
   incomodo: "Incômodo sem prejuízo",
 };
 
+/**
+ * FATOS que a IA aponta e que o CÓDIGO transforma em gravidade.
+ *
+ * No primeiro teste a IA dizia direto "pesada" ou "leve", com uma definição
+ * aberta ("pode causar prejuízo"), e marcou 183 pesadas onde a leitura humana
+ * viu 53. Pergunta objetiva tem resposta estável; julgamento, não.
+ */
+export const COMPLAINT_FACTS = [
+  "quer_sair",
+  "prejuizo_ocorrido",
+  "dados_de_outra_empresa",
+  "operacao_parada",
+  "vencido_ou_vence_hoje",
+  "valor_errado",
+  "risco_de_processo_ou_multa",
+  "contesta_cobranca_do_escritorio",
+  "disse_que_esta_sendo_prejudicado",
+] as const;
+export type ComplaintFact = (typeof COMPLAINT_FACTS)[number];
+
+const FACT_IMPACT: Record<ComplaintFact, ComplaintImpact> = {
+  quer_sair: "perda_cliente",
+  prejuizo_ocorrido: "prejuizo_ocorrido",
+  dados_de_outra_empresa: "prejuizo_ocorrido",
+  operacao_parada: "prejuizo_ocorrido",
+  vencido_ou_vence_hoje: "risco_prejuizo",
+  valor_errado: "risco_prejuizo",
+  risco_de_processo_ou_multa: "risco_prejuizo",
+  contesta_cobranca_do_escritorio: "risco_prejuizo",
+  disse_que_esta_sendo_prejudicado: "risco_prejuizo",
+};
+
+/** Qualquer fato torna a reclamação pesada; o mais grave dá o impacto. */
+export function classifyComplaint(facts: readonly ComplaintFact[]): {
+  severity: ComplaintSeverity;
+  impact: ComplaintImpact;
+} {
+  const impact = COMPLAINT_IMPACTS.find((candidate) => facts.some((fact) => FACT_IMPACT[fact] === candidate));
+  return impact ? { severity: "pesada", impact } : { severity: "leve", impact: "incomodo" };
+}
+
 export const COMPLAINT_SITUATIONS = ["aberta", "resolvida"] as const;
 export type ComplaintSituation = (typeof COMPLAINT_SITUATIONS)[number];
 export const COMPLAINT_SITUATION_LABELS: Record<ComplaintSituation, string> = {
@@ -88,14 +129,16 @@ export const COMPLAINT_LIMITS = {
   /** Teto de custo da leitura da noite. A normal custa centavos. */
   nightlyCostCapUsd: 0.5,
   /** Teto de custo do teste sobre o período escolhido. */
-  testCostCapUsd: 1,
+  testCostCapUsd: 0.6,
   testMaxDays: 45,
   /** Áudio mais longo que isto não é transcrito. */
   maxAudioSeconds: 600,
   /** Caracteres de conversa por chamada. */
-  maxCharsPerCall: 24_000,
+  maxCharsPerCall: 10_000,
   /** Mensagens anteriores que vão junto só como contexto. */
-  contextMessages: 12,
+  contextMessages: 25,
+  /** Mensagens em volta de cada candidata que vão para a conferência. */
+  checkWindow: 15,
   /** Conversa nunca lida: até onde a leitura da noite volta. */
   firstReadHours: 24,
   topCount: 10,
@@ -204,6 +247,8 @@ export interface ComplaintSettingsOptionsDto {
   instances: Array<{ id: string; name: string }>;
   users: Array<{ id: string; name: string; isAdmin: boolean }>;
   groups: Array<{ id: string; title: string; instanceName: string | null }>;
+  /** Conversas individuais dos números lidos: só para deixar de fora. */
+  individuals: Array<{ id: string; title: string; instanceName: string | null }>;
 }
 
 /** Ordem das mais graves. Vale para o top 10 da tela e para o do WhatsApp. */

@@ -86,6 +86,16 @@ describe("parâmetros por família de modelo", () => {
     expect(http.body()).toMatchObject({ reasoning_effort: "none", temperature: 0.3, tool_choice: "auto", max_completion_tokens: 700 });
   });
 
+  it("raciocínio pedido por quem lê sem ferramenta: vai no pedido, e sem temperatura", async () => {
+    const http = stubFetch({ body: ANSWER }, { body: ANSWER });
+    const request = { apiKey: "sk", messages: [], tools: [], temperature: 0, maxOutputTokens: 700, timeoutMs: 1_000 };
+    await provider.chat({ ...request, model: "gpt-6-luna", reasoning: "low" });
+    expect(http.body()).toMatchObject({ reasoning_effort: "low" });
+    expect(http.body()).not.toHaveProperty("temperature");
+    await provider.chat({ ...request, model: "gpt-4.1", reasoning: "low" });
+    expect(http.body(1)).not.toHaveProperty("reasoning_effort");
+  });
+
   it("GPT-4.1 segue igual: recusaria o reasoning_effort, então ele não vai", async () => {
     const http = stubFetch({ body: ANSWER });
     await chat("gpt-4.1");

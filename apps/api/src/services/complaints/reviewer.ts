@@ -2,7 +2,7 @@ import type { Prisma, PrismaClient } from "@azvchat/database";
 import {
   AI_USD_MICROS,
   COMPLAINT_LIMITS,
-  brazilPhoneVariants,
+  classifyComplaint,
   currentAiModel,
   estimateCostMicros,
   estimateTranscriptionCostMicros,
@@ -23,12 +23,26 @@ import {
   mergeCopies,
   messageKeyOf,
   messageText,
+  resolveReference,
   teamMemberName,
   type ComplaintMessage,
+  type MaterialChunk,
 } from "../../lib/complaints/material.js";
 import { maskComplaintText } from "../../lib/complaints/masking.js";
-import { buildComplaintSystemPrompt, buildComplaintUserMessage } from "../../lib/complaints/prompt.js";
-import { parseComplaintResponse, verifiedExcerpt, type ComplaintAiResponse } from "../../lib/complaints/response.js";
+import {
+  buildCheckSystemPrompt,
+  buildCheckUserMessage,
+  buildComplaintSystemPrompt,
+  buildComplaintUserMessage,
+} from "../../lib/complaints/prompt.js";
+import {
+  mentionsOfficeMoney,
+  parseCheckResponse,
+  parseComplaintResponse,
+  verifiedExcerpt,
+  type ComplaintAiResponse,
+} from "../../lib/complaints/response.js";
+import { buildTeamDirectory, type TeamDirectory } from "../../lib/complaints/team.js";
 import type { MediaStorage } from "../../lib/media-storage.js";
 import { resolvePersonProfiles } from "../../lib/person-profile.js";
 import { conversationDisplayTitle, resolveQualityTitles } from "../../lib/quality/title.js";
@@ -41,10 +55,10 @@ import { AiProviderError } from "../ai/provider.js";
 /**
  * O AGENTE REVISOR: lê as conversas e grava as reclamações.
  *
- * UMA LEITURA SÓ, sem triagem antes. Separar "tem cara de reclamação?" de
- * "qual é a reclamação?" custaria quase o mesmo (a conversa entra inteira nas
- * duas) e perderia caso: no relatório manual, o filtro por palavras deixou
- * passar reclamações escritas com todas as letras.
+ * SEM TRIAGEM ANTES: a conversa inteira é lida. No relatório manual, o filtro
+ * por palavras deixou passar reclamações escritas com todas as letras. Depois
+ * da leitura, uma CONFERÊNCIA olha só o entorno do que foi apontado, tira o que
+ * não é reclamação e junta o que se repete (ver `prompt.ts`).
  *
  * NUNCA PERDE MENSAGEM POR FALHA: cada conversa tem a própria marca de até
  * onde foi lida, e a marca só anda quando a leitura dela deu certo. IA fora do
@@ -68,7 +82,10 @@ const LATE_TOLERANCE_MS = 3 * DAY_MS;
 const MAX_BACKLOG_MS = 7 * DAY_MS;
 const OPEN_LOOKBACK_MS = 60 * DAY_MS;
 const PARALLEL_CHATS = 3;
-const MAX_OUTPUT_TOKENS = 2_500;
+/** O raciocínio sai deste teto; apertado, a resposta volta cortada. */
+const MAX_OUTPUT_TOKENS = 8_000;
+/** Com raciocínio a resposta demora mais que a do atendimento. */
+const MIN_TIMEOUT_MS = 90_000;
 /** Falhas seguidas do provedor que encerram a leitura: insistir só gasta. */
 const MAX_CONSECUTIVE_FAILURES = 5;
 
@@ -116,11 +133,14 @@ interface RunContext {
   kind: ComplaintRunKind;
   from: Date;
   to: Date;
+  /** Lê a conversa inteira: o modelo padrão, barato. */
   model: string;
+  /** Confere só o que foi apontado: o modelo escolhido na configuração. */
+  checkModel: string;
   timeZone: string;
   credentials: ResolvedCredentials;
   aiSettings: AiSettingsView;
-  officePhones: Set<string>;
+  team: TeamDirectory;
   capMicros: number;
   costMicros: number;
   processed: number;
@@ -128,6 +148,13 @@ interface RunContext {
   found: number;
   consecutiveFailures: number;
   stop: ComplaintFailureReason | null;
+}
+
+interface Candidate {
+  /** M3: a linha do cliente dentro do trecho lido. */
+  ref: string;
+  message: ComplaintMessage;
+  found: ComplaintAiResponse["reclamacoes"][number];
 }
 
 export class ComplaintReviewer {
@@ -184,7 +211,17 @@ export class ComplaintReviewer {
 
     const kind = run.kind as ComplaintRunKind;
     const isTest = kind === "test";
-    const phones = await prisma.whatsAppInstance.findMany({ where: { organizationId }, select: { phoneNumber: true } });
+    const [phones, users, excludedPeople] = await Promise.all([
+      prisma.whatsAppInstance.findMany({ where: { organizationId }, select: { phoneNumber: true } }),
+      // Inativos também: quem saiu da equipe continua no histórico das conversas.
+      prisma.user.findMany({ where: { organizationId }, select: { name: true, whatsappPhone: true } }),
+      // Conversa individual deixada de fora é de alguém de dentro: nos grupos
+      // de cliente a mesma pessoa também fala pelo escritório.
+      prisma.conversation.findMany({
+        where: { organizationId, type: "individual", id: { in: settings.excludedConversationIds } },
+        select: { externalChatId: true, title: true, customTitle: true },
+      }),
+    ]);
     const attendance = await loadAttendanceSettings(prisma, organizationId);
     const context: RunContext = {
       runId,
@@ -192,13 +229,19 @@ export class ComplaintReviewer {
       kind,
       from: run.periodFrom,
       to: run.periodTo,
-      model: currentAiModel(settings.model ?? credentials.defaultModel),
+      model: currentAiModel(credentials.defaultModel),
+      checkModel: currentAiModel(settings.model ?? credentials.defaultModel),
       timeZone: safeTimeZone(attendance.timezone),
       credentials,
       aiSettings,
-      officePhones: new Set(
-        phones.flatMap((row) => (row.phoneNumber ? brazilPhoneVariants(row.phoneNumber.replace(/\D/g, "")) : [])),
-      ),
+      team: buildTeamDirectory({
+        instancePhones: phones.map((row) => row.phoneNumber),
+        users,
+        excludedPeople: excludedPeople.map((row) => ({
+          externalChatId: row.externalChatId,
+          title: row.customTitle ?? row.title,
+        })),
+      }),
       capMicros: (isTest ? COMPLAINT_LIMITS.testCostCapUsd : COMPLAINT_LIMITS.nightlyCostCapUsd) * AI_USD_MICROS,
       costMicros: 0,
       processed: 0,
@@ -216,7 +259,10 @@ export class ComplaintReviewer {
     ]);
     await prisma.complaintRun.update({
       where: { id: runId },
-      data: { model: context.model, conversationCount: chats.length },
+      data: {
+        model: context.checkModel === context.model ? context.model : `${context.model} + ${context.checkModel}`,
+        conversationCount: chats.length,
+      },
     });
 
     const queue = [...chats];
@@ -362,9 +408,9 @@ export class ComplaintReviewer {
     };
     const rows = await prisma.message.findMany({ where, orderBy: { timestamp: "asc" }, select: MESSAGE_SELECT });
     let fresh = mergeCopies(rows as ComplaintMessage[]);
-    const open = await this.loadOpen(context, chat.key);
+    const open = await this.loadKnown(context, chat.key, true);
     const isClient = (message: ComplaintMessage) =>
-      !isTeamMessage(message, context.officePhones) && message.type !== "call";
+      !isTeamMessage(message, context.team) && message.type !== "call";
     if (fresh.length === 0 || (open.length === 0 && !fresh.some(isClient))) return;
 
     fresh = await this.transcribe(context, chat, fresh, isClient);
@@ -380,22 +426,30 @@ export class ComplaintReviewer {
     });
     const contextLines = buildLines(
       mergeCopies(before as ComplaintMessage[]).filter((message) => !freshKeys.has(messageKeyOf(message))),
-      context.officePhones,
+      context.team,
     );
-    const chunks = buildChunks(contextLines, buildLines(fresh, context.officePhones), context.timeZone);
+    const chunks = buildChunks(contextLines, buildLines(fresh, context.team), context.timeZone);
 
     for (const chunk of chunks) {
-      const known = await this.loadOpen(context, chat.key);
+      const known = await this.loadKnown(context, chat.key, false);
       const refs = new Map(known.map((item, index) => [`R${index + 1}`, item]));
-      const response = await this.ask(context, chat, {
+      const input = {
         isGroup: chat.conversations[0]?.type === "group",
         open: [...refs].map(([ref, item]) => ({
           ref,
           date: item.occurredAt.toLocaleDateString("pt-BR", { timeZone: context.timeZone }),
+          situation: item.situation,
           reason: maskComplaintText(item.reason),
         })),
-        material: chunk.text,
-      });
+      };
+      const response = await this.ask(
+        context,
+        chat,
+        context.model,
+        buildComplaintSystemPrompt(),
+        buildComplaintUserMessage({ ...input, material: chunk.text }),
+        parseComplaintResponse,
+      );
 
       for (const update of response.atualizacoes) {
         const item = refs.get(update.registro);
@@ -409,28 +463,132 @@ export class ComplaintReviewer {
           },
         });
       }
-      for (const found of response.reclamacoes) {
-        const line = chunk.references.get(found.mensagem);
-        // Referência inventada, de contexto ou de fala da equipe não vira registro.
-        if (!line || line.team) continue;
-        await this.save(context, chat, fresh, line.message, found);
+      const candidates = this.candidates(context, chunk, response.reclamacoes);
+      const checked = await this.check(context, chat, chunk, input, candidates);
+      for (const item of checked.repeated) {
+        const original = refs.get(item.ref);
+        if (original) {
+          await prisma.complaint.update({
+            where: { id: original.id },
+            data: { repeatCount: { increment: 1 }, situation: item.found.situacao },
+          });
+        }
       }
+      for (const { message, found } of checked.confirmed) await this.save(context, chat, fresh, message, found);
     }
   }
 
-  private loadOpen(context: RunContext, chatKey: string) {
+  /** Referência inventada ou de contexto não vira registro, e fica no log. */
+  private candidates(
+    context: RunContext,
+    chunk: MaterialChunk,
+    found: ComplaintAiResponse["reclamacoes"],
+  ): Candidate[] {
+    const result: Candidate[] = [];
+    for (const item of found) {
+      const ref = resolveReference(chunk, item.mensagem, item.trecho);
+      const line = ref ? chunk.references.get(ref) : undefined;
+      if (ref && line) result.push({ ref, message: line.message, found: item });
+    }
+    if (result.length < found.length) {
+      this.deps.logger.info({
+        event: "complaint_reference_dropped",
+        runId: context.runId,
+        count: found.length - result.length,
+      });
+    }
+    return result;
+  }
+
+  /**
+   * A CONFERÊNCIA. Falhou (IA fora do formato, tempo esgotado)? Vale a leitura:
+   * apontar demais a equipe descarta num clique, e perder em silêncio não tem
+   * conserto. Só o teto de custo e a chave recusada interrompem.
+   */
+  private async check(
+    context: RunContext,
+    chat: Chat,
+    chunk: MaterialChunk,
+    input: Omit<Parameters<typeof buildCheckUserMessage>[0], "candidates" | "material">,
+    candidates: Candidate[],
+  ): Promise<{ confirmed: Candidate[]; repeated: Candidate[] }> {
+    if (candidates.length === 0) return { confirmed: [], repeated: [] };
+    const keys = new Map(candidates.map((candidate, index) => [`C${index + 1}`, candidate]));
+    let answer;
+    try {
+      answer = await this.ask(
+        context,
+        chat,
+        context.checkModel,
+        buildCheckSystemPrompt(),
+        buildCheckUserMessage({
+          ...input,
+          candidates: [...keys].map(([ref, item]) => ({
+            ref,
+            message: item.ref,
+            reason: maskComplaintText(item.found.motivo),
+          })),
+          material: chunk.around(
+            candidates.map((item) => item.ref),
+            COMPLAINT_LIMITS.checkWindow,
+          ),
+        }),
+        parseCheckResponse,
+      );
+    } catch (err) {
+      if (err instanceof CostCapReached || (err instanceof AiProviderError && err.permanent)) throw err;
+      this.deps.logger.warn({ event: "complaint_check_failed", runId: context.runId, count: candidates.length });
+      return { confirmed: candidates, repeated: [] };
+    }
+    const verdicts = new Map(answer.conferencia.map((item) => [item.candidata, item]));
+    const confirmed: Candidate[] = [];
+    /** `ref` aqui é a da reclamação já registrada (R1). */
+    const repeated: Candidate[] = [];
+    for (const [key, candidate] of keys) {
+      const verdict = verdicts.get(key);
+      if (!verdict) {
+        confirmed.push(candidate);
+        continue;
+      }
+      if (!verdict.confirma) continue;
+      if (verdict.repete && input.open.some((item) => item.ref === verdict.repete)) {
+        repeated.push({ ...candidate, ref: verdict.repete });
+        continue;
+      }
+      // Repetir outra candidata só vale se a outra também foi confirmada.
+      const twin = verdict.repete && verdict.repete !== key ? verdicts.get(verdict.repete) : undefined;
+      if (twin?.confirma && !twin.repete) continue;
+      confirmed.push({
+        ...candidate,
+        found: {
+          ...candidate.found,
+          fatos: verdict.fatos,
+          area: verdict.area,
+          // As duas passadas discordando da área é dúvida, e dúvida é Financeiro.
+          area_certa: verdict.area_certa && candidate.found.area_certa && verdict.area === candidate.found.area,
+        },
+      });
+    }
+    return { confirmed, repeated };
+  }
+
+  /**
+   * As reclamações que este chat já tem. As resolvidas entram também: sem elas,
+   * a mesma queixa citada de novo dois dias depois virava outra.
+   */
+  private loadKnown(context: RunContext, chatKey: string, onlyOpen: boolean) {
     return this.deps.prisma.complaint.findMany({
       where: {
         organizationId: context.organizationId,
         isTest: context.kind === "test",
         chatKey,
-        situation: "aberta",
         reviewStatus: { not: "discarded" },
         occurredAt: { gte: new Date(context.to.getTime() - OPEN_LOOKBACK_MS) },
+        ...(onlyOpen ? { situation: "aberta" } : {}),
       },
       orderBy: { occurredAt: "desc" },
-      take: 10,
-      select: { id: true, reason: true, occurredAt: true },
+      take: 15,
+      select: { id: true, reason: true, occurredAt: true, situation: true },
     });
   }
 
@@ -485,11 +643,14 @@ export class ComplaintReviewer {
   }
 
   /** Uma retentativa, inclusive para resposta fora do formato. */
-  private async ask(
+  private async ask<T>(
     context: RunContext,
     chat: Chat,
-    input: Parameters<typeof buildComplaintUserMessage>[0],
-  ): Promise<ComplaintAiResponse> {
+    model: string,
+    system: string,
+    user: string,
+    parse: (raw: string | null) => T | null,
+  ): Promise<T> {
     let lastError: unknown = null;
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       this.assertBudget(context);
@@ -497,32 +658,35 @@ export class ComplaintReviewer {
       try {
         const result = await context.credentials.provider.chat({
           apiKey: context.credentials.apiKey,
-          model: context.model,
+          model,
           messages: [
-            { role: "system", content: buildComplaintSystemPrompt() },
-            { role: "user", content: buildComplaintUserMessage(input) },
+            { role: "system", content: system },
+            { role: "user", content: user },
           ],
           // Sem ferramenta nenhuma: a leitura aponta, não age.
           tools: [],
           temperature: 0,
           maxOutputTokens: MAX_OUTPUT_TOKENS,
-          timeoutMs: context.aiSettings.timeoutMs,
+          timeoutMs: Math.max(context.aiSettings.timeoutMs, MIN_TIMEOUT_MS),
+          // Na retentativa, sem raciocínio: se foi ele que estourou o teto ou o
+          // tempo, repetir igual falharia igual.
+          ...(attempt === 1 ? { reasoning: "low" as const } : {}),
         });
         const cost = estimateCostMicros(
-          context.model,
+          model,
           result.usage.inputTokens,
           result.usage.outputTokens,
           context.aiSettings.pricingOverrides,
         );
         context.costMicros += cost ?? 0;
-        const parsed = parseComplaintResponse(result.content);
-        await this.logUsage(context, chat, result.usage, cost, startedAt, parsed ? null : "invalid_response");
+        const parsed = parse(result.content);
+        await this.logUsage(context, chat, model, result.usage, cost, startedAt, parsed ? null : "invalid_response");
         if (parsed) return parsed;
         lastError = new AiProviderError("invalid_response", "Resposta fora do formato.");
       } catch (err) {
         lastError = err;
         const code = err instanceof AiProviderError ? err.code : "unexpected";
-        await this.logUsage(context, chat, { inputTokens: 0, outputTokens: 0 }, null, startedAt, code);
+        await this.logUsage(context, chat, model, { inputTokens: 0, outputTokens: 0 }, null, startedAt, code);
         if (err instanceof AiProviderError && err.permanent) throw err;
       }
     }
@@ -539,7 +703,9 @@ export class ComplaintReviewer {
     const { prisma } = this.deps;
     // Na dúvida entre as áreas, vai para o Financeiro: errar para cá mostra a
     // menos gente; errar para a CS mostraria cobrança a quem não pode ver.
-    const area = found.area_certa ? found.area : "financeiro";
+    const certain = found.area_certa && !(found.area === "cs" && mentionsOfficeMoney(found.motivo, messageText(message)));
+    const area = certain ? found.area : "financeiro";
+    const { severity, impact } = classifyComplaint(found.fatos);
     const dedupeKey = `${chat.key}:${messageKeyOf(message)}:${area}`;
     const conversation =
       chat.conversations.find((candidate) => candidate.id === message.conversationId) ??
@@ -557,9 +723,9 @@ export class ComplaintReviewer {
           conversationId: conversation.id,
           messageId: message.id,
           area,
-          areaUncertain: !found.area_certa,
-          severity: found.gravidade,
-          impact: found.impacto,
+          areaUncertain: !certain,
+          severity,
+          impact,
           situation: found.situacao,
           // Empresa vinculada no Azevedo-OS junta os vários grupos dela.
           companyKey: linked ? `os:${linked.externalReference}` : chat.key,
@@ -612,7 +778,7 @@ export class ComplaintReviewer {
         });
         if (user) return user.name;
       }
-      if (message.direction === "inbound" && isTeamMessage(message, context.officePhones)) {
+      if (message.direction === "inbound" && isTeamMessage(message, context.team)) {
         return teamMemberName(message) ?? message.senderName ?? "Equipe";
       }
     }
@@ -622,6 +788,7 @@ export class ComplaintReviewer {
   private async logUsage(
     context: RunContext,
     chat: Chat,
+    model: string,
     usage: { inputTokens: number; outputTokens: number },
     costMicros: number | null,
     startedAt: number,
@@ -634,7 +801,7 @@ export class ComplaintReviewer {
           conversationId: chat.conversations[0]?.id ?? null,
           departmentId: chat.conversations[0]?.departmentId ?? null,
           provider: context.credentials.kind,
-          model: context.model,
+          model,
           kind: "complaints",
           outcome: errorCode === "timeout" ? "timeout" : errorCode ? "error" : "ok",
           inputTokens: usage.inputTokens,
