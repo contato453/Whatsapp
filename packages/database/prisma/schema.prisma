@@ -71,6 +71,11 @@ model Organization {
   crmLossReasons       CrmLossReason[]
   qualitySettings      QualitySettings?
   qualityRuns          QualityRun[]
+  complaintSettings    ComplaintSettings?
+  complaintRuns        ComplaintRun[]
+  complaints           Complaint[]
+  complaintReadMarks   ComplaintReadMark[]
+  complaintDeliveries  ComplaintDelivery[]
   qualityRunItems      QualityRunItem[]
   callAnalyses         CallAnalysis[]
   qualityEvaluations   QualityEvaluation[]
@@ -183,6 +188,8 @@ model User {
   crmPerformedEvents          CrmOpportunityEvent[]           @relation("CrmPerformedEvents")
   qualitySettingsUpdated      QualitySettings[]               @relation("QualitySettingsUpdatedBy")
   qualityRunsRequested        QualityRun[]                    @relation("QualityRunRequestedBy")
+  complaintViews              ComplaintViewer[]
+  complaintsReviewed          Complaint[]                     @relation("ComplaintReviewedBy")
   qualityEvaluations          QualityEvaluation[]             @relation("QualityEvaluationUser")
   qualityEvaluationsDiscarded QualityEvaluation[]             @relation("QualityEvaluationDiscardedBy")
   broadcastAudiences    BroadcastAudience[]              @relation("BroadcastAudienceCreatedBy")
@@ -297,6 +304,7 @@ model WhatsAppInstance {
   followUpRules         FollowUpRule[]
   aiAutomations         AiAutomation[]
   broadcastCampaigns    BroadcastCampaign[]
+  complaintSettings     ComplaintMonitoredInstance[]
 
   @@index([organizationId])
   @@index([departmentId])
@@ -561,6 +569,9 @@ model Conversation {
   crmOpportunities       CrmOpportunity[]
   qualityRunItems        QualityRunItem[]
   qualityEvaluations     QualityEvaluation[]
+  complaints              Complaint[]
+  complaintCsReports      ComplaintSettings[]             @relation("ComplaintCsReport")
+  complaintFinanceReports ComplaintSettings[]             @relation("ComplaintFinanceReport")
   broadcastDeliveries   BroadcastDelivery[]
 
   @@unique([whatsappInstanceId, externalChatId])
@@ -839,6 +850,7 @@ model Tag {
   // Nome único na organização inteira: a etiqueta aparece na conversa sem
   // dizer de qual departamento é, então dois "URGENTE" seriam indistinguíveis.
   broadcastCampaigns BroadcastCampaign[]
+
   @@unique([organizationId, name])
   @@index([isGeneral])
   @@map("tags")
@@ -2300,6 +2312,8 @@ enum AiUsageKind {
   /// atendimento faria o custo por turno de conversa deixar de fechar, o mesmo
   /// defeito que a separação de `transcription` e `vision` já evitou.
   quality
+  /// Leitura noturna do agente revisor de reclamações.
+  complaints
 }
 
 enum AiUsageOutcome {
@@ -2867,6 +2881,187 @@ model QualityEvaluation {
   @@index([organizationId, departmentId])
   @@index([itemId])
   @@map("quality_evaluations")
+}
+
+// ---------------------------------------------------------------------------
+// RECLAMAÇÕES — o agente revisor que lê as conversas toda noite
+// ---------------------------------------------------------------------------
+
+/// Uma linha por organização. NASCE DESLIGADO, e com dois interruptores
+/// separados: `enabled` liga a leitura (que gasta a IA) e `sendEnabled` liga o
+/// envio aos grupos. Dá para conferir na tela por semanas antes de mandar.
+model ComplaintSettings {
+  id                       String    @id @default(uuid())
+  organizationId           String    @unique
+  enabled                  Boolean   @default(false)
+  sendEnabled              Boolean   @default(false)
+  heavyAlertEnabled        Boolean   @default(true)
+  /// 0 = domingo ... 6 = sábado.
+  reportWeekday            Int       @default(1)
+  /// "HH:MM" no fuso do escritório.
+  sendTime                 String    @default("08:00")
+  model                    String?
+  /// Conversas que ficam de fora além das de departamento interno e dos
+  /// próprios grupos de destino.
+  excludedConversationIds  String[]  @default([])
+  csConversationId         String?
+  financeiroConversationId String?
+  /// Dia civil ("AAAA-MM-DD") da última leitura da noite: é a trava que impede
+  /// duas leituras no mesmo dia, inclusive depois de um deploy.
+  lastNightlyDate          String?
+  /// Só o que foi encontrado depois de ligar o envio vira aviso.
+  sendEnabledAt            DateTime?
+  updatedById              String?
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
+
+  organization           Organization                 @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  csConversation         Conversation?                @relation("ComplaintCsReport", fields: [csConversationId], references: [id], onDelete: SetNull)
+  financeiroConversation Conversation?                @relation("ComplaintFinanceReport", fields: [financeiroConversationId], references: [id], onDelete: SetNull)
+  instances              ComplaintMonitoredInstance[]
+  viewers                ComplaintViewer[]
+
+  @@map("complaint_settings")
+}
+
+/// Os números que o revisor lê. Nenhum marcado = nada é lido.
+model ComplaintMonitoredInstance {
+  settingsId String
+  instanceId String
+
+  settings ComplaintSettings @relation(fields: [settingsId], references: [id], onDelete: Cascade)
+  instance WhatsAppInstance  @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+
+  @@id([settingsId, instanceId])
+  @@map("complaint_monitored_instances")
+}
+
+/// QUEM VÊ CADA ÁREA, por PESSOA. Não é chave de permissão de propósito: chave
+/// vale para o papel inteiro, e a decisão do escritório é que uma gerente veja
+/// só a CS enquanto uma supervisora vê as duas áreas.
+model ComplaintViewer {
+  settingsId  String
+  userId      String
+  areas       String[]
+  reviewAreas String[]
+
+  settings ComplaintSettings @relation(fields: [settingsId], references: [id], onDelete: Cascade)
+  user     User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([settingsId, userId])
+  @@map("complaint_viewers")
+}
+
+model ComplaintRun {
+  id                String    @id @default(uuid())
+  organizationId    String
+  kind              String
+  status            String    @default("running")
+  failureReason     String?
+  periodFrom        DateTime
+  periodTo          DateTime
+  model             String?
+  conversationCount Int       @default(0)
+  processedCount    Int       @default(0)
+  failedCount       Int       @default(0)
+  complaintCount    Int       @default(0)
+  costMicros        Int       @default(0)
+  requestedById     String?
+  startedAt         DateTime  @default(now())
+  finishedAt        DateTime?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  complaints   Complaint[]
+
+  @@index([organizationId, startedAt])
+  @@map("complaint_runs")
+}
+
+/// Até onde cada conversa já foi lida, pela data em que a mensagem ENTROU no
+/// AZVCHAT (`Message.createdAt`): a que chega atrasada pela releitura do
+/// AstraCalls tem hora antiga, e pela hora dela nunca seria lida.
+/// `chatKey` é o JID no grupo (o mesmo grupo está em mais de um número) e o id
+/// da conversa no individual.
+model ComplaintReadMark {
+  organizationId String
+  chatKey        String
+  readUntil      DateTime
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@id([organizationId, chatKey])
+  @@map("complaint_read_marks")
+}
+
+/// Uma reclamação. Nomes são CÓPIA (empresa, quem reclamou, quem atendeu): o
+/// relatório do mês passado não pode mudar porque alguém renomeou o grupo.
+model Complaint {
+  id               String    @id @default(uuid())
+  organizationId   String
+  runId            String?
+  /// Achada num teste: nunca entra no relatório nem sai no WhatsApp.
+  isTest           Boolean   @default(false)
+  chatKey          String
+  /// `chatKey` + id da mensagem: a mesma reclamação lida duas vezes, ou vista
+  /// por dois números do escritório no mesmo grupo, é uma linha só.
+  dedupeKey        String
+  conversationId   String?
+  messageId        String?
+  area             String
+  areaUncertain    Boolean   @default(false)
+  severity         String
+  impact           String
+  situation        String    @default("aberta")
+  companyKey       String
+  companyName      String
+  complainantName  String?
+  reason           String
+  excerpt          String
+  handledByName    String?
+  outcome          String?
+  repeatCount      Int       @default(0)
+  fromAudio        Boolean   @default(false)
+  occurredAt       DateTime
+  reviewStatus     String    @default("pending")
+  reviewNote       String?
+  reviewedByUserId String?
+  reviewedAt       DateTime?
+  alertedAt        DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  organization Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  run          ComplaintRun? @relation(fields: [runId], references: [id], onDelete: SetNull)
+  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  reviewedBy   User?         @relation("ComplaintReviewedBy", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
+
+  @@unique([organizationId, isTest, dedupeKey])
+  @@index([organizationId, isTest, area, occurredAt])
+  @@index([organizationId, chatKey])
+  @@map("complaints")
+}
+
+/// O que já saiu no WhatsApp. A linha nasce ANTES do envio: se o processo cair
+/// no meio, a mensagem fica sem repetir, que é melhor do que sair duas vezes.
+model ComplaintDelivery {
+  id             String   @id @default(uuid())
+  organizationId String
+  area           String
+  /// "weekly" ou "alert".
+  kind           String
+  /// Semana ("AAAA-MM-DD" do início) ou id da reclamação.
+  key            String
+  /// "sending", "sent", "failed" ou "blocked".
+  status         String   @default("sending")
+  attempts       Int      @default(1)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, area, kind, key])
+  @@map("complaint_deliveries")
 }
 
 // ============================================================

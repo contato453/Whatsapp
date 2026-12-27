@@ -1,3 +1,4 @@
+import { complaintInclude, serializeComplaint } from "../../lib/complaints/serialize.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -155,6 +156,27 @@ export function readApiRouteOptions(deps: AppDeps) {
 
 export function registerReadApiRoutes(app: FastifyInstance, deps: AppDeps): void {
   const routeOptions = readApiRouteOptions(deps);
+
+  // As reclamações que o agente revisor registrou. Existe para conferir o TESTE
+  // dele contra o relatório feito à mão, sem copiar caso a caso da tela.
+  app.get("/integrations/read/complaints", routeOptions, async (request) => {
+    const key = request.readApiKey!;
+    const query = z
+      .object({ test: z.enum(["true", "false"]).default("false"), from: dateParam.optional(), to: dateParam.optional() })
+      .parse(request.query);
+    const rows = await deps.prisma.complaint.findMany({
+      where: {
+        organizationId: key.organizationId,
+        isTest: query.test === "true",
+        occurredAt: periodWhere(query.from, query.to),
+      },
+      include: complaintInclude,
+      orderBy: { occurredAt: "asc" },
+      take: 2_000,
+    });
+    recordAccess(deps, request, "complaints", { test: query.test, returned: rows.length });
+    return { complaints: rows.map((row) => ({ ...serializeComplaint(row), messageId: row.messageId })) };
+  });
 
   // Quem é quem: sem isto não dá para achar o id da atendente pelo nome.
   // Só o diretório (nome, papel, status) — e-mail e acessos ficam de fora.

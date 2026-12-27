@@ -23,6 +23,7 @@ import {
   Bot,
   Workflow,
   Megaphone,
+  MessageSquareWarning,
   Zap,
   Lock,
   ChevronDown,
@@ -35,6 +36,7 @@ import {
   type UserRole,
 } from "@azvchat/shared";
 import { useAuth } from "@/lib/auth-context";
+import { useComplaintAccess } from "@/lib/use-complaint-access";
 import { useQualityAvailability } from "@/lib/use-quality-availability";
 import type { OrganizationFeaturesDto, UserDto } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -60,6 +62,9 @@ import { InboxNotice } from "@/components/inbox/inbox-notice";
  * cai na tela de acesso restrito abaixo, e a API barra de novo por conta
  * própria — a autorização de verdade é sempre a do servidor.
  */
+type AdminModule = "quality" | "complaints";
+type AdminModules = Record<AdminModule, boolean>;
+
 interface NavLeaf {
   href: string;
   label: string;
@@ -91,8 +96,11 @@ interface NavLeaf {
    * resposta vem de uma rota do próprio módulo (`useQualityAvailability`), que
    * só é consultada por quem tem a chave `quality.use`, e chega aqui como
    * booleano já resolvido.
+   *
+   * As Reclamações seguem o mesmo caminho por outro motivo: quem as vê é uma
+   * lista de PESSOAS, e papel ou chave não respondem isso.
    */
-  adminModule?: "quality";
+  adminModule?: AdminModule;
   /**
    * Telas ABAIXO deste caminho continuam exclusivas do administrador, mesmo
    * que a lista esteja liberada por chave. É o caso de /users: quem tem
@@ -288,6 +296,15 @@ const NAV: NavEntry[] = [
     permission: "quality.use",
     adminModule: "quality",
   },
+  // Reclamações achadas pelo agente revisor. Só aparece para quem está na
+  // lista do módulo; a API responde 404 para os demais.
+  {
+    href: "/complaints",
+    label: "Reclamações",
+    icon: MessageSquareWarning,
+    minRole: "supervisor",
+    adminModule: "complaints",
+  },
   { href: "/permissions", label: "Permissões", icon: ShieldCheck, minRole: "admin" },
   { href: "/settings", label: "Configurações", icon: Settings, minRole: "agent" },
 ];
@@ -298,12 +315,12 @@ function navAllowed(
   role: UserRole,
   can: (action: PermissionAction) => boolean,
   hasFeature: (feature: keyof OrganizationFeaturesDto) => boolean,
-  qualityEnabled: boolean,
+  modules: AdminModules,
 ): boolean {
   // Módulo desligado fecha a tela para todo mundo, antes de olhar a chave:
   // administrador também não vê o menu do que o escritório desligou.
   if (item.feature && !hasFeature(item.feature)) return false;
-  if (item.adminModule === "quality" && !qualityEnabled) return false;
+  if (item.adminModule && !modules[item.adminModule]) return false;
   // Admin passa em qualquer chave, então `can` já o cobre nos dois ramos.
   if (!item.permission) return hasRole(role, item.minRole);
   const permissions = Array.isArray(item.permission) ? item.permission : [item.permission];
@@ -321,9 +338,9 @@ function pathAllowed(
   role: UserRole,
   can: (action: PermissionAction) => boolean,
   hasFeature: (feature: keyof OrganizationFeaturesDto) => boolean,
-  qualityEnabled: boolean,
+  modules: AdminModules,
 ): boolean {
-  if (!navAllowed(item, role, can, hasFeature, qualityEnabled)) return false;
+  if (!navAllowed(item, role, can, hasFeature, modules)) return false;
   if (item.adminOnlySubRoutes && pathname !== item.href) return hasRole(role, "admin");
   return true;
 }
@@ -371,7 +388,7 @@ function Sidebar({
   logout,
   can,
   hasFeature,
-  qualityEnabled,
+  modules,
   onNewContact,
   newContactOpen,
 }: {
@@ -379,7 +396,7 @@ function Sidebar({
   logout: () => void;
   can: (action: PermissionAction) => boolean;
   hasFeature: (feature: keyof OrganizationFeaturesDto) => boolean;
-  qualityEnabled: boolean;
+  modules: AdminModules;
   onNewContact: () => void;
   newContactOpen: boolean;
 }) {
@@ -449,11 +466,11 @@ function Sidebar({
     if (isNavAction(item)) return item;
     if (isNavGroup(item)) {
       const children = item.children.filter((child) =>
-        navAllowed(child, user.role, can, hasFeature, qualityEnabled),
+        navAllowed(child, user.role, can, hasFeature, modules),
       );
       return children.length > 0 ? { ...item, children } : null;
     }
-    return navAllowed(item, user.role, can, hasFeature, qualityEnabled) ? item : null;
+    return navAllowed(item, user.role, can, hasFeature, modules) ? item : null;
   }).filter((item): item is NavEntry => item !== null);
 
   return (
@@ -730,6 +747,9 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   // Quality depende da IA configurada, e a resposta vem de uma rota de admin —
   // ver o comentário de `adminModule` em `NavLeaf`.
   const { enabled: qualityEnabled, loading: qualityLoading } = useQualityAvailability();
+  const { access: complaintAccess, loading: complaintLoading } = useComplaintAccess();
+  const modules: AdminModules = { quality: qualityEnabled, complaints: complaintAccess !== null };
+  const modulesLoading: AdminModules = { quality: qualityLoading, complaints: complaintLoading };
   const router = useRouter();
   const pathname = usePathname();
   const [newContactOpen, setNewContactOpen] = useState(false);
@@ -764,12 +784,14 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   // Vence o caminho MAIS LONGO: /automations/broadcasts casa também com
   // "Fluxos" (/automations), e a permissão que vale é a dos Disparos.
   const current = mostSpecificNavItem(flattenNav(NAV), pathname);
-  // Enquanto a disponibilidade do Quality ainda está carregando, a tela dele
+  // Enquanto a disponibilidade do módulo ainda está carregando, a tela dele
   // espera em vez de mostrar "acesso restrito" e piscar: negar antes da
   // resposta faria o administrador ver a recusa no primeiro segundo de cada F5.
-  const aguardandoQuality = qualityLoading && current?.adminModule === "quality";
+  const aguardandoModulo = Boolean(current?.adminModule && modulesLoading[current.adminModule]);
   const allowed =
-    !current || pathAllowed(current, pathname, user.role, can, hasFeature, qualityEnabled || qualityLoading);
+    !current ||
+    aguardandoModulo ||
+    pathAllowed(current, pathname, user.role, can, hasFeature, modules);
   // Bloqueio por módulo desligado tem texto próprio (ver AccessDenied).
   const moduleOff = Boolean(current?.feature && !hasFeature(current.feature));
 
@@ -791,12 +813,12 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         logout={logout}
         can={can}
         hasFeature={hasFeature}
-        qualityEnabled={qualityEnabled}
+        modules={modules}
         newContactOpen={newContactOpen}
         onNewContact={() => setNewContactOpen(true)}
       />
       <main className="min-w-0 flex-1 overflow-hidden print:overflow-visible">
-        {aguardandoQuality ? (
+        {aguardandoModulo ? (
           <div className="flex h-full items-center justify-center">
             <Spinner className="h-8 w-8" />
           </div>

@@ -1,5 +1,15 @@
 "use client";
 
+import type {
+  ComplaintAccessDto,
+  ComplaintArea,
+  ComplaintDto,
+  ComplaintExposureDto,
+  ComplaintRunDto,
+  ComplaintSettingsDto,
+  ComplaintSettingsOptionsDto,
+  ComplaintSummaryDto,
+} from "@azvchat/shared";
 import { AZEVEDO_OS_SOURCE, type CallAnalysisDto, type DiskStatusDto } from "@azvchat/shared";
 import type {
   ConversationPinMap,
@@ -1512,6 +1522,35 @@ export const searchApi = {
     api.get<{ conversations: ConversationDto[] }>(
       `/search?q=${encodeURIComponent(q)}&limit=${limit}`,
     ),
+};
+
+/** Reclamações do agente revisor. Fora da lista do módulo, tudo é 404. */
+export const complaintsApi = {
+  access: () => api.get<{ access: ComplaintAccessDto }>("/complaints/access").then((d) => d.access),
+  list: (query: { area: ComplaintArea; from: string; to: string; test?: boolean }) =>
+    api.get<{ complaints: ComplaintDto[]; summary: ComplaintSummaryDto }>(
+      `/complaints?${new URLSearchParams({
+        area: query.area,
+        from: query.from,
+        to: query.to,
+        test: String(query.test ?? false),
+      }).toString()}`,
+    ),
+  review: (
+    id: string,
+    input: Partial<Pick<ComplaintDto, "reviewStatus" | "reviewNote" | "severity" | "situation" | "area">>,
+  ) => api.post<{ complaint: ComplaintDto }>(`/complaints/${id}/review`, input).then((d) => d.complaint),
+  settings: () =>
+    api.get<{
+      settings: ComplaintSettingsDto;
+      options: ComplaintSettingsOptionsDto;
+      exposure: ComplaintExposureDto[];
+    }>("/complaints/settings"),
+  saveSettings: (input: ComplaintSettingsDto) =>
+    api.put<{ settings: ComplaintSettingsDto }>("/complaints/settings", input).then((d) => d.settings),
+  runs: () => api.get<{ runs: ComplaintRunDto[] }>("/complaints/runs").then((d) => d.runs),
+  startTest: (input: { from: string; to: string }) =>
+    api.post<{ run: ComplaintRunDto }>("/complaints/runs", input).then((d) => d.run),
 };
 
 export const qualityApi = {

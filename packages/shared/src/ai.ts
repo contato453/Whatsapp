@@ -1393,7 +1393,7 @@ export interface AiCorrectionContextDto {
 // Consumo
 // ---------------------------------------------------------------------------
 
-export const AI_USAGE_KINDS = ["chat", "transcription", "vision", "test", "connection_test", "models", "quality", "call_summary"] as const;
+export const AI_USAGE_KINDS = ["chat", "transcription", "vision", "test", "connection_test", "models", "quality", "call_summary", "complaints"] as const;
 export type AiUsageKind = (typeof AI_USAGE_KINDS)[number];
 export const AI_USAGE_KIND_LABELS: Record<AiUsageKind, string> = {
   chat: "Atendimento",
@@ -1404,6 +1404,7 @@ export const AI_USAGE_KIND_LABELS: Record<AiUsageKind, string> = {
   models: "Lista de modelos",
   quality: "Avaliação de qualidade",
   call_summary: "Resumo de ligação",
+  complaints: "Leitura de reclamações",
 };
 
 // ---------------------------------------------------------------------------
@@ -1433,12 +1434,13 @@ export const AI_CREDIT_ENTRY_KIND_HINTS: Record<AiCreditEntryKind, string> = {
  * gatilho de automação e o do bloco de fluxo são o mesmo `chat`, e o
  * escritório pergunta por eles separados ("quanto as automações gastam?").
  */
-export const AI_SPEND_USES = ["attendance", "flows", "quality", "calls", "transcription", "vision", "test", "other"] as const;
+export const AI_SPEND_USES = ["attendance", "flows", "quality", "complaints", "calls", "transcription", "vision", "test", "other"] as const;
 export type AiSpendUse = (typeof AI_SPEND_USES)[number];
 export const AI_SPEND_USE_LABELS: Record<AiSpendUse, string> = {
   attendance: "Atendimento por IA",
   flows: "Automações (fluxos)",
   quality: "Quality",
+  complaints: "Reclamações",
   calls: "Resumo de ligações",
   transcription: "Transcrição de áudio",
   vision: "Leitura de imagem",
@@ -1449,6 +1451,7 @@ export const AI_SPEND_USE_HINTS: Record<AiSpendUse, string> = {
   attendance: "Agentes acionados pelas automações de IA",
   flows: 'Agentes acionados pelo bloco "Atendimento por IA" dos fluxos',
   quality: "Avaliações do atendimento",
+  complaints: "Leitura das conversas pelo agente revisor",
   calls: "Gravações de ligação resumidas pelo botão da tela de Ligações",
   transcription: "Áudios do cliente e gravações de ligação transcritos pela IA",
   vision: "Fotos e comprovantes lidos pela IA",
@@ -1464,6 +1467,7 @@ export function aiSpendUseOf(kind: AiUsageKind, fromFlow: boolean): AiSpendUse {
     case "call_summary":
       return "calls";
     case "quality":
+    case "complaints":
     case "transcription":
     case "vision":
     case "test":

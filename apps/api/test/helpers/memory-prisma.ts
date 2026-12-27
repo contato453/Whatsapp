@@ -31,6 +31,10 @@ const RELATIONS: Record<string, Record<string, Relation>> = {
     automation: { localKey: "automationId", table: "aiAutomation" },
     conversation: { localKey: "conversationId", table: "conversation" },
   },
+  user: {
+    whatsappAccess: { foreignKey: "userId", table: "userWhatsAppInstance", many: true },
+    departmentAccess: { foreignKey: "userId", table: "userDepartment", many: true },
+  },
   aiAutomation: { agent: { localKey: "agentId", table: "aiAgent" } },
   aiAgent: {
     departments: { foreignKey: "agentId", table: "aiAgentDepartment", many: true },
@@ -47,6 +51,7 @@ const RELATIONS: Record<string, Record<string, Relation>> = {
     instance: { localKey: "whatsappInstanceId", table: "whatsAppInstance" },
     archivedBy: { localKey: "archivedByUserId", table: "user" },
     tags: { foreignKey: "conversationId", table: "conversationTag", many: true },
+    messages: { foreignKey: "conversationId", table: "message", many: true },
   },
   conversationTag: { tag: { localKey: "tagId", table: "tag" } },
   tag: { departments: { foreignKey: "tagId", table: "tagDepartment", many: true } },
@@ -68,6 +73,15 @@ const RELATIONS: Record<string, Record<string, Relation>> = {
     agents: { foreignKey: "sourceId", table: "aiAgentKnowledgeSource", many: true },
     createdBy: { localKey: "createdById", table: "user" },
     correctedMessage: { localKey: "correctedMessageId", table: "message" },
+  },
+  complaintSettings: {
+    instances: { foreignKey: "settingsId", table: "complaintMonitoredInstance", many: true },
+    viewers: { foreignKey: "settingsId", table: "complaintViewer", many: true },
+  },
+  complaintViewer: { settings: { localKey: "settingsId", table: "complaintSettings" } },
+  complaint: {
+    conversation: { localKey: "conversationId", table: "conversation" },
+    reviewedBy: { localKey: "reviewedByUserId", table: "user" },
   },
   qualityRun: {
     items: { foreignKey: "runId", table: "qualityRunItem", many: true },
@@ -111,6 +125,8 @@ export class MemoryPrisma {
       "followUpRule", "followUpRuleDepartment", "followUpRuleStep", "followUpExecution", "followUpExecutionLog",
       "automationFlow", "automationExecution",
       "qualitySettings", "qualityRun", "qualityRunItem", "qualityEvaluation", "callAnalysis",
+      "complaintSettings", "complaintMonitoredInstance", "complaintViewer", "complaintRun", "complaintReadMark",
+      "complaint", "complaintDelivery",
       "broadcastAudience", "broadcastContact", "broadcastOptOut", "broadcastCampaign", "broadcastDelivery",
     ]) {
       this.tables.set(name, []);
@@ -172,6 +188,9 @@ export class MemoryPrisma {
         const itens = Array.isArray(args.data) ? args.data : [args.data];
         let count = 0;
         for (const item of itens) {
+          if (args.skipDuplicates && table === "complaintReadMark") {
+            if (self.rows(table).some((linha) => linha.chatKey === item.chatKey)) continue;
+          }
           if (args.skipDuplicates && table === "broadcastDelivery") {
             const repetida = self
               .rows(table)
@@ -200,7 +219,7 @@ export class MemoryPrisma {
       upsert: async (args: { where: Row; create: Row; update: Row; include?: Row; select?: Row }) => {
         const existing = self.filter(table, args.where)[0];
         if (existing) {
-          self.apply(existing, args.update);
+          self.apply(existing, args.update, table);
           return self.shape(table, existing, args);
         }
         return self.shape(table, self.insert(table, args.create), args);
@@ -281,6 +300,29 @@ export class MemoryPrisma {
       row.deletedAt ??= null;
       row.metadata ??= null;
     }
+    if (table === "complaintRun") {
+      row.status ??= "running";
+      row.failureReason ??= null;
+      row.startedAt ??= new Date();
+      row.finishedAt ??= null;
+      for (const key of ["conversationCount", "processedCount", "failedCount", "complaintCount", "costMicros"]) row[key] ??= 0;
+    }
+    if (table === "complaint") {
+      row.isTest ??= false;
+      row.reviewStatus ??= "pending";
+      row.repeatCount ??= 0;
+      for (const key of ["reviewNote", "reviewedByUserId", "reviewedAt", "alertedAt", "outcome"]) row[key] ??= null;
+      if (this.rows(table).some((other) => other.dedupeKey === row.dedupeKey && other.isTest === row.isTest)) {
+        throw Object.assign(new Error("Unique constraint"), { code: "P2002" });
+      }
+    }
+    if (table === "complaintDelivery") {
+      row.status ??= "sending";
+      row.attempts ??= 1;
+      if (this.rows(table).some((other) => other.area === row.area && other.kind === row.kind && other.key === row.key)) {
+        throw Object.assign(new Error("Unique constraint"), { code: "P2002" });
+      }
+    }
     if (table === "qualityRun") {
       row.status ??= "queued";
       row.failureReason ??= null;
@@ -329,6 +371,12 @@ export class MemoryPrisma {
         // departamentos do agente).
         const relation = table ? RELATIONS[table]?.[key] : undefined;
         if (relation?.many) {
+          // `deleteMany: {}` junto do `create`: troca a lista inteira.
+          if ("deleteMany" in (value as Row)) {
+            const children = this.rows(relation.table);
+            const keep = children.filter((child) => child[relation.foreignKey as string] !== row.id);
+            children.splice(0, children.length, ...keep);
+          }
           const items = (value as { create: Row | Row[] }).create;
           for (const item of Array.isArray(items) ? items : [items]) {
             this.insert(relation.table, { ...item, [relation.foreignKey as string]: row.id });
