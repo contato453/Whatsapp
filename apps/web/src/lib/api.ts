@@ -22,6 +22,8 @@ import type {
   BroadcastImportResultDto,
   BroadcastOptOutDto,
   CrmPipelineDirectoryResponse,
+  AiAgentConversationCandidateDto,
+  AiAgentConversationsDto,
   AiAgentDirectoryDto,
   AiBalanceDto,
   AiCreditEntryKind,
@@ -633,6 +635,16 @@ export const aiApi = {
   deleteAgent: (id: string) => api.delete<{ ok: true }>(`/ai/agents/${id}`),
   agentVersions: (id: string) =>
     api.get<{ versions: AiAgentVersionDto[] }>(`/ai/agents/${id}/versions`).then((data) => data.versions),
+  // Conversas escolhidas (os grupos do piloto). Vale na hora, sem versão.
+  agentConversations: (id: string) => api.get<AiAgentConversationsDto>(`/ai/agents/${id}/conversations`),
+  agentConversationCandidates: (id: string, search: string, type: "group" | "individual" | "any") =>
+    api
+      .get<{ candidates: AiAgentConversationCandidateDto[] }>(
+        `/ai/agents/${id}/conversation-candidates?${new URLSearchParams({ search, type }).toString()}`,
+      )
+      .then((data) => data.candidates),
+  saveAgentConversations: (id: string, input: { onlySelectedConversations: boolean; conversationIds: string[] }) =>
+    api.put<AiAgentConversationsDto & { stoppedSessions: number }>(`/ai/agents/${id}/conversations`, input),
   testAgent: (id: string, input: AiTestRequestDto) =>
     api.post<{ result: AiTestResultDto }>(`/ai/agents/${id}/test`, input).then((data) => data.result),
   options: () =>

@@ -136,6 +136,11 @@ export function AgentsPanel() {
                           ))}
                         </span>
                       )}
+                      {agent.onlySelectedConversations && (
+                        <p className="mt-1 text-[11px] text-indigo-700">
+                          Piloto: só {agent.selectedConversationsCount} conversa(s) escolhida(s)
+                        </p>
+                      )}
                     </td>
                     <td className="px-4 py-2.5 text-xs text-slate-600">
                       {AI_PROVIDER_LABELS[agent.provider]} · <span className="font-mono">{agent.model}</span>

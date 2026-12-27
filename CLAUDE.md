@@ -3935,6 +3935,22 @@ pega a conversa que MUDOU para um setor de fora (fluxo que encaminhou) — motiv
 sessão. A lista de automações avisa quando a automação aponta para um departamento que o
 agente não atende, porque ela nunca dispararia e isso pareceria "a IA parou".
 
+**CONVERSAS DO PILOTO: a lista de conversas do agente** (`AiAgent.onlySelectedConversations` +
+`AiAgentConversation`, migration `20261227190000_ai_agent_selected_conversations`). Para pôr a IA em
+poucos grupos escolhidos de um departamento, sem ligá-la no departamento inteiro. Ligada a opção, o
+agente só atende as conversas da lista, POR CIMA de departamento e tipo de conversa
+(`agentServesSelectedConversation`, no shared); desligada (padrão), a lista é ignorada. Regras: (1)
+vale nas duas portas (automação e bloco de fluxo), entra na ESCOLHA da automação e alcança quem já
+está sendo atendido — tirar da lista ou ligar a restrição chama `stopSessionsOutsideSelection`, e o
+turno e a varredura conferem de novo (motivo `conversation_not_selected`); (2) não é versão do agente:
+a lista vale na hora e tem o próprio "Salvar conversas" no topo da tela do agente
+(`components/ai/agent-conversations.tsx`), pelas rotas `GET|PUT /ai/agents/:id/conversations` e
+`GET /ai/agents/:id/conversation-candidates`, todas `ai.agent.manage`; (3) quem configura vê e mexe só
+nas conversas do próprio `conversationScope` — as outras da lista aparecem como contagem
+(`hiddenCount`) e nunca são tocadas ao gravar; (4) restrição ligada com lista vazia não atende
+ninguém, e está certo; (5) a conversa ainda precisa de uma automação de IA que entre nela (cuidado
+com o `onlyUnassigned`, que pula grupo com responsável). Auditoria `ai.agent_conversations_updated`.
+
 **A IA LÊ OS ANEXOS DO CLIENTE — ÁUDIO, IMAGEM E DOCUMENTO**
 (`services/ai/attachments.ts`). No WhatsApp, quem tem pressa GRAVA um áudio, FOTOGRAFA o
 comprovante ou manda o PDF do contrato — e até estas entregas os três chegavam ao modelo

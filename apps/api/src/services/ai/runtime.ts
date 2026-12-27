@@ -8,6 +8,7 @@ import {
   agentAllowsTool,
   formatPhone,
   agentServesDepartment,
+  agentServesSelectedConversation,
   estimateCostMicros,
   type AiAgentConfig,
   type AiAgentConversationType,
@@ -413,6 +414,9 @@ export class AiRuntime {
       // com agente do Comercial não entra no Fiscal, e o Fiscal segue livre
       // para a próxima automação.
       if (!(await this.agentServesConversation(automation.agent, conversation.departmentId))) continue;
+      // E a lista do piloto: agente restrito às conversas escolhidas deixa as
+      // outras livres para a próxima automação.
+      if (!(await this.agentSelectedConversation(automation.agent, conversation.id))) continue;
       match = automation;
       config = agentConfig;
       break;
@@ -502,6 +506,10 @@ export class AiRuntime {
     }
     if (!(await this.agentServesConversation(agent, conversation.departmentId))) {
       this.deps.logger.info({ event: "ai_session_department_refused", conversationId: conversation.id, agentId: agent.id });
+      return null;
+    }
+    if (!(await this.agentSelectedConversation(agent, conversation.id))) {
+      this.deps.logger.info({ event: "ai_session_not_selected", conversationId: conversation.id, agentId: agent.id });
       return null;
     }
     if (!(await this.isAgentScheduledNow(config, conversation.organizationId))) return null;
@@ -675,7 +683,7 @@ export class AiRuntime {
   private async stopActiveSessions(
     organizationId: string,
     filter: Prisma.AiSessionWhereInput,
-    reason: Extract<AiSessionEndReason, "agent_disabled" | "automation_disabled" | "flow_disabled" | "conversation_type_excluded" | "department_excluded">,
+    reason: Extract<AiSessionEndReason, "agent_disabled" | "automation_disabled" | "flow_disabled" | "conversation_type_excluded" | "department_excluded" | "conversation_not_selected">,
   ): Promise<number> {
     const { prisma, logger } = this.deps;
     const sessions = await prisma.aiSession.findMany({
@@ -771,6 +779,48 @@ export class AiRuntime {
     return agentServesDepartment({ isGeneral: false, departmentIds: links.map((link) => link.departmentId) }, departmentId);
   }
 
+  /**
+   * O agente atende esta conversa pela lista do piloto? Lê o estado ATUAL do
+   * agente, como os departamentos: é interruptor. Agente sem a restrição
+   * passa sem ir ao banco, que é o caso de quase todos.
+   */
+  private async agentSelectedConversation(
+    agent: { id: string; onlySelectedConversations?: boolean | null },
+    conversationId: string,
+  ): Promise<boolean> {
+    if (!agent.onlySelectedConversations) return true;
+    const link = await this.deps.prisma.aiAgentConversation.findFirst({
+      where: { agentId: agent.id, conversationId },
+      select: { conversationId: true },
+    });
+    return agentServesSelectedConversation(
+      { onlySelectedConversations: true, conversationIds: link ? [conversationId] : [] },
+      conversationId,
+    );
+  }
+
+  /**
+   * A lista do piloto encolheu, ou a restrição foi ligada: as sessões do
+   * agente em conversa que ficou de fora param AGORA, pelo mesmo motivo do
+   * departamento — tirar o grupo da lista é mandar a IA parar de falar nele.
+   */
+  async stopSessionsOutsideSelection(input: { organizationId: string; agentId: string }): Promise<number> {
+    const agent = await this.deps.prisma.aiAgent.findFirst({
+      where: { id: input.agentId, organizationId: input.organizationId },
+      select: { onlySelectedConversations: true },
+    });
+    if (!agent?.onlySelectedConversations) return 0;
+    const links = await this.deps.prisma.aiAgentConversation.findMany({
+      where: { agentId: input.agentId },
+      select: { conversationId: true },
+    });
+    return this.stopActiveSessions(
+      input.organizationId,
+      { agentId: input.agentId, conversationId: { notIn: links.map((link) => link.conversationId) } },
+      "conversation_not_selected",
+    );
+  }
+
 
   /**
    * Automação desligada (ou excluída): as sessões que ELA abriu param junto.
@@ -827,6 +877,10 @@ export class AiRuntime {
     // que encaminhou, por exemplo), ou o agente deixou de atendê-lo.
     if (!(await this.agentServesConversation(session.agent, conversation.departmentId))) {
       await this.finishWithFallback(session, conversation, config, "department_excluded", null);
+      return;
+    }
+    if (!(await this.agentSelectedConversation(session.agent, conversation.id))) {
+      await this.finishWithFallback(session, conversation, config, "conversation_not_selected", null);
       return;
     }
 
@@ -2176,6 +2230,13 @@ export class AiRuntime {
           await this.enqueue(conversation.id, () => this.finishWithFallback(session, conversation, config, "department_excluded", null));
           continue;
         }
+        if (!(await this.agentSelectedConversation(session.agent, conversation.id))) {
+          logger.info({ event: "ai_sweep_conversation_not_selected", sessionId: session.id });
+          await this.enqueue(conversation.id, () =>
+            this.finishWithFallback(session, conversation, config, "conversation_not_selected", null),
+          );
+          continue;
+        }
         if (session.automationId && !ligadas.has(session.automationId)) {
           logger.info({ event: "ai_sweep_automation_disabled", sessionId: session.id, automationId: session.automationId });
           await this.enqueue(conversation.id, () => this.finishWithFallback(session, conversation, config, "automation_disabled", null));
@@ -2381,6 +2442,8 @@ function reasonLabel(reason: AiSessionEndReason): string {
       return "O agente deixou de atender este tipo de conversa";
     case "department_excluded":
       return "O agente não atende o departamento desta conversa";
+    case "conversation_not_selected":
+      return "A conversa saiu da lista de conversas do agente";
     case "attempt_limit":
       return "Limite de tentativas sem resolver";
     default:

@@ -537,6 +537,11 @@ export const AI_SESSION_END_REASONS = [
   // cadastro dele, ou a conversa mudou para um setor que ele não atende).
   // Separado do tipo pelo mesmo motivo: o histórico diz qual regra parou.
   "department_excluded",
+  // O agente está restrito às conversas escolhidas (o piloto) e esta conversa
+  // saiu da lista, ou a restrição acabou de ser ligada sem ela. Separado do
+  // departamento porque a conversa pode continuar num setor que o agente
+  // atende: o que a tirou foi a lista.
+  "conversation_not_selected",
   "conversation_archived",
 ] as const;
 export type AiSessionEndReason = (typeof AI_SESSION_END_REASONS)[number];
@@ -557,6 +562,7 @@ export const AI_SESSION_END_REASON_LABELS: Record<AiSessionEndReason, string> = 
   flow_disabled: "O fluxo que iniciou o atendimento foi desligado",
   conversation_type_excluded: "O agente deixou de atender este tipo de conversa",
   department_excluded: "O agente não atende o departamento desta conversa",
+  conversation_not_selected: "A conversa saiu da lista de conversas do agente",
   conversation_archived: "A conversa foi arquivada",
 };
 
@@ -1634,9 +1640,48 @@ export interface AiAgentSummaryDto {
   sessionsCount: number;
   costMicros: number;
   knowledgeSourceIds: string[];
+  /** Ligado, só atende as conversas escolhidas (o piloto). */
+  onlySelectedConversations: boolean;
+  /** Quantas conversas estão na lista do agente. */
+  selectedConversationsCount: number;
   updatedAt: string;
   createdAt: string;
 }
+
+/**
+ * Uma conversa da lista do agente. Quem administra vê só as que enxerga
+ * (`conversationScope`); as outras entram em `hiddenCount`, e gravar a lista
+ * nunca mexe nelas.
+ */
+export interface AiAgentConversationDto {
+  conversationId: string;
+  title: string;
+  type: ConversationType;
+  instanceName: string | null;
+  departmentName: string | null;
+  addedAt: string;
+  addedBy: { id: string; name: string } | null;
+}
+
+export interface AiAgentConversationsDto {
+  onlySelectedConversations: boolean;
+  conversations: AiAgentConversationDto[];
+  /** Conversas da lista que esta pessoa não enxerga. */
+  hiddenCount: number;
+}
+
+/** Candidata a entrar na lista (busca por nome, dentro do alcance de quem busca). */
+export interface AiAgentConversationCandidateDto {
+  conversationId: string;
+  title: string;
+  type: ConversationType;
+  instanceName: string | null;
+  departmentName: string | null;
+  lastMessageAt: string | null;
+}
+
+/** Teto da lista: piloto é poucos grupos, e a tela carrega tudo de uma vez. */
+export const AI_AGENT_MAX_SELECTED_CONVERSATIONS = 500;
 
 export interface AiAgentDto extends AiAgentSummaryDto {
   config: AiAgentConfig;
@@ -1877,6 +1922,20 @@ export function agentServesDepartment(
 ): boolean {
   if (agent.isGeneral || conversationDepartmentId === null) return true;
   return agent.departmentIds.includes(conversationDepartmentId);
+}
+
+/**
+ * O agente atende ESTA conversa pela lista do piloto? Restrição desligada
+ * (o padrão), passa sempre; ligada, só as conversas da lista. Lista vazia com
+ * a restrição ligada não atende ninguém, e está certo: ligar a restrição é
+ * dizer "só estas", e nenhuma escolhida é nenhuma.
+ */
+export function agentServesSelectedConversation(
+  agent: { onlySelectedConversations: boolean; conversationIds: readonly string[] },
+  conversationId: string,
+): boolean {
+  if (!agent.onlySelectedConversations) return true;
+  return agent.conversationIds.includes(conversationId);
 }
 
 /** O agente aceita começar atendimento neste tipo de conversa? */

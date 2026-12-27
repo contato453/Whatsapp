@@ -37,7 +37,11 @@ async function buildApp(db: MemoryPrisma): Promise<{ app: FastifyInstance; token
     logger: pino({ level: "silent" }),
     audit: { record: () => undefined },
     aiCipher: CIPHER,
-    aiRuntime: { runTest: async () => ({ reply: "ok", state: {}, ended: null, debug: null }), resumeSession: async () => ({ ok: true }) },
+    aiRuntime: {
+      runTest: async () => ({ reply: "ok", state: {}, ended: null, debug: null }),
+      resumeSession: async () => ({ ok: true }),
+      stopSessionsOutsideSelection: async () => 0,
+    },
     io: { to: () => ({ emit: () => undefined }) },
   } as unknown as AppDeps;
   await aiRoutes(app, deps);
@@ -184,5 +188,78 @@ describe("rotas de IA", () => {
     await app.inject({ method: "PUT", url: "/ai/providers/openai", headers: { authorization: `Bearer ${token(ADMIN)}` }, payload: { apiKey: "sk-proj-1234567890abcd" } });
     const noObjective = await app.inject({ method: "POST", url: `/ai/agents/${id}/status`, headers: { authorization: `Bearer ${token(ADMIN)}` }, payload: { status: "active" } });
     expect(noObjective.statusCode).toBe(400);
+  });
+  it("conversas do piloto: só entra o que quem grava enxerga, e o resto da lista fica como está", async () => {
+    const INST = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const OTHER_INST = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const VISIBLE = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const HIDDEN = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    db.seed("whatsAppInstance", { id: INST, organizationId: ORG, name: "CS" });
+    db.seed("whatsAppInstance", { id: OTHER_INST, organizationId: ORG, name: "Financeiro" });
+    db.seed("userWhatsAppInstance", { userId: SUPERVISOR.sub, whatsappInstanceId: INST });
+    const base = { organizationId: ORG, departmentId: DEP, type: "group", customTitle: null, archivedAt: null, assignedUserId: null, assignedToAll: false, lastMessageAt: new Date() };
+    db.seed("conversation", { ...base, id: VISIBLE, whatsappInstanceId: INST, title: "Cliente A ⇆ Contabilidade", externalChatId: "1@g.us" });
+    db.seed("conversation", { ...base, id: HIDDEN, whatsappInstanceId: OTHER_INST, title: "Cliente B", externalChatId: "2@g.us" });
+
+    const payload = {
+      name: "Jake",
+      description: "",
+      isGeneral: false,
+      departmentIds: [DEP],
+      model: null,
+      knowledgeSourceIds: [],
+      config: { ...defaultAiAgentConfig(), objective: "Atender clientes" },
+    };
+    const created = await app.inject({ method: "POST", url: "/ai/agents", headers: { authorization: `Bearer ${token(ADMIN)}` }, payload });
+    const agentId = (created.json() as { agent: { id: string } }).agent.id;
+
+    // O admin põe a conversa que o supervisor não enxerga.
+    const byAdmin = await app.inject({
+      method: "PUT",
+      url: `/ai/agents/${agentId}/conversations`,
+      headers: { authorization: `Bearer ${token(ADMIN)}` },
+      payload: { onlySelectedConversations: true, conversationIds: [HIDDEN] },
+    });
+    expect(byAdmin.statusCode, byAdmin.body).toBe(200);
+
+    // O supervisor não consegue pôr conversa fora do alcance dele.
+    const denied = await app.inject({
+      method: "PUT",
+      url: `/ai/agents/${agentId}/conversations`,
+      headers: { authorization: `Bearer ${token(SUPERVISOR)}` },
+      payload: { onlySelectedConversations: true, conversationIds: [HIDDEN] },
+    });
+    expect(denied.statusCode).toBe(400);
+
+    // Ele vê a lista sem a conversa alheia, só a contagem.
+    const seen = await app.inject({ method: "GET", url: `/ai/agents/${agentId}/conversations`, headers: { authorization: `Bearer ${token(SUPERVISOR)}` } });
+    expect(seen.json()).toMatchObject({ onlySelectedConversations: true, conversations: [], hiddenCount: 1 });
+
+    // Grava a dele; a alheia continua na lista.
+    const saved = await app.inject({
+      method: "PUT",
+      url: `/ai/agents/${agentId}/conversations`,
+      headers: { authorization: `Bearer ${token(SUPERVISOR)}` },
+      payload: { onlySelectedConversations: true, conversationIds: [VISIBLE] },
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    const body = saved.json() as { conversations: Array<{ conversationId: string; title: string }>; hiddenCount: number; stoppedSessions: number };
+    expect(body.conversations.map((item) => item.conversationId)).toEqual([VISIBLE]);
+    expect(body.conversations[0]?.title).toBe("Cliente A ⇆ Contabilidade");
+    expect(body.hiddenCount).toBe(1);
+    expect(db.rows("aiAgentConversation").map((row) => row.conversationId).sort()).toEqual([VISIBLE, HIDDEN].sort());
+
+    // A busca do supervisor não traz a conversa alheia nem a que já está na lista.
+    const candidates = await app.inject({
+      method: "GET",
+      url: `/ai/agents/${agentId}/conversation-candidates?search=Cliente`,
+      headers: { authorization: `Bearer ${token(SUPERVISOR)}` },
+    });
+    expect(candidates.statusCode, candidates.body).toBe(200);
+    expect((candidates.json() as { candidates: unknown[] }).candidates).toHaveLength(0);
+
+    // Atendente não mexe na lista.
+    const agentDenied = await app.inject({ method: "GET", url: `/ai/agents/${agentId}/conversations`, headers: { authorization: `Bearer ${token(AGENT)}` } });
+    expect(agentDenied.statusCode).toBe(403);
   });
 });

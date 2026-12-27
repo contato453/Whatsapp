@@ -20,6 +20,7 @@ import { formatDateTime } from "@/lib/utils";
 import { Badge, Button, Card, Spinner } from "@/components/ui";
 import { useMyDepartments } from "@/components/department-picker";
 import { AgentForm, type AgentFormOptions } from "@/components/ai/agent-form";
+import { AgentConversations } from "@/components/ai/agent-conversations";
 import { AgentTester } from "@/components/ai/agent-tester";
 import { Notice, stoppedSessionsMessage } from "@/components/ai/ai-ui";
 
@@ -242,7 +243,8 @@ export default function AgentPage() {
             </ul>
           </Card>
         )}
-        <div className="max-w-4xl">
+        <div className="max-w-4xl space-y-4">
+          {agent && <AgentConversations agentId={agent.id} />}
           <AgentForm value={input} onChange={setInput} options={options} />
         </div>
       </div>

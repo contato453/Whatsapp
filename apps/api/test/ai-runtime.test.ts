@@ -1102,6 +1102,90 @@ describe("AiRuntime — o agente só atende os departamentos marcados nele", () 
   });
 });
 
+describe("AiRuntime — conversas do piloto (lista de conversas do agente)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  /** Agente com a restrição ligada; a conversa entra na lista ou não. */
+  function piloto(naLista: boolean) {
+    const s = scenario({ config: (config) => (config.identity.sendGreeting = false) });
+    (s.db.rows("aiAgent")[0] as Record<string, unknown>).onlySelectedConversations = true;
+    if (naLista) s.db.seed("aiAgentConversation", { agentId: s.agentId, conversationId: s.conversationId });
+    return s;
+  }
+
+  it("conversa fora da lista não é atendida, nem chama o provedor", async () => {
+    const s = piloto(false);
+    const fetchMock = mockFetch([], []);
+    vi.stubGlobal("fetch", fetchMock);
+    const message = inbound(s.db, s.conversationId, "Oi");
+    await settle(s.runtime, s, message.id as string);
+    expect(s.db.rows("aiSession")).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("conversa da lista é atendida normalmente", async () => {
+    const s = piloto(true);
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Olá!")], []));
+    const message = inbound(s.db, s.conversationId, "Oi");
+    await settle(s.runtime, s, message.id as string);
+    expect(s.db.rows("aiSession")[0]?.status).toBe("active");
+  });
+
+  it("restrição desligada: a lista é ignorada", async () => {
+    const s = scenario({ config: (config) => (config.identity.sendGreeting = false) });
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Olá!")], []));
+    const message = inbound(s.db, s.conversationId, "Oi");
+    await settle(s.runtime, s, message.id as string);
+    expect(s.db.rows("aiSession")).toHaveLength(1);
+  });
+
+  it("pelo bloco de fluxo também não entra em conversa fora da lista", async () => {
+    const s = piloto(false);
+    const result = await s.runtime.startSessionForFlow({
+      conversationId: s.conversationId,
+      agentId: s.agentId,
+      automationExecutionId: "exec-1",
+    });
+    expect(result).toBeNull();
+    expect(s.db.rows("aiSession")).toHaveLength(0);
+  });
+
+  it("tirar a conversa da lista encerra a IA que já estava atendendo", async () => {
+    const s = piloto(true);
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Olá!")], []));
+    const message = inbound(s.db, s.conversationId, "Oi");
+    await settle(s.runtime, s, message.id as string);
+    s.db.rows("aiAgentConversation").splice(0);
+
+    const stopped = await s.runtime.stopSessionsOutsideSelection({ organizationId: ORG, agentId: s.agentId });
+
+    expect(stopped).toBe(1);
+    expect(s.db.rows("aiSession")[0]?.endReason).toBe("conversation_not_selected");
+  });
+
+  it("o turno seguinte também encerra, se a conversa saiu da lista por fora da rota", async () => {
+    const s = piloto(true);
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Olá!")], []));
+    const first = inbound(s.db, s.conversationId, "Oi");
+    await settle(s.runtime, s, first.id as string);
+    s.db.rows("aiAgentConversation").splice(0);
+
+    const fetchMock = mockFetch([], []);
+    vi.stubGlobal("fetch", fetchMock);
+    const second = inbound(s.db, s.conversationId, "E agora?");
+    await settle(s.runtime, s, second.id as string);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(s.db.rows("aiSession")[0]?.endReason).toBe("conversation_not_selected");
+  });
+});
+
 describe("AiRuntime — PDF do Drive da empresa", () => {
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true });

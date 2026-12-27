@@ -38,6 +38,7 @@ const RELATIONS: Record<string, Record<string, Relation>> = {
   aiAutomation: { agent: { localKey: "agentId", table: "aiAgent" } },
   aiAgent: {
     departments: { foreignKey: "agentId", table: "aiAgentDepartment", many: true },
+    selectedConversations: { foreignKey: "agentId", table: "aiAgentConversation", many: true },
     knowledgeSources: { foreignKey: "agentId", table: "aiAgentKnowledgeSource", many: true },
     versions: { foreignKey: "agentId", table: "aiAgentVersion", many: true },
     sessions: { foreignKey: "agentId", table: "aiSession", many: true },
@@ -52,6 +53,11 @@ const RELATIONS: Record<string, Record<string, Relation>> = {
     archivedBy: { localKey: "archivedByUserId", table: "user" },
     tags: { foreignKey: "conversationId", table: "conversationTag", many: true },
     messages: { foreignKey: "conversationId", table: "message", many: true },
+    aiAgentLinks: { foreignKey: "conversationId", table: "aiAgentConversation", many: true },
+  },
+  aiAgentConversation: {
+    conversation: { localKey: "conversationId", table: "conversation" },
+    addedBy: { localKey: "addedById", table: "user" },
   },
   conversationTag: { tag: { localKey: "tagId", table: "tag" } },
   tag: { departments: { foreignKey: "tagId", table: "tagDepartment", many: true } },
@@ -120,7 +126,7 @@ export class MemoryPrisma {
       "whatsAppGroup", "groupParticipant", "messageReaction",
       "attendanceSettings", "attendanceBusinessHours", "attendanceLoginHours", "quickReply", "rolePermission",
       "userWhatsAppInstance", "userDepartment", "auditLog",
-      "aiProviderConfig", "aiSettings", "aiAgent", "aiAgentDepartment", "aiAgentVersion", "aiKnowledgeSource",
+      "aiProviderConfig", "aiSettings", "aiAgent", "aiAgentDepartment", "aiAgentConversation", "aiAgentVersion", "aiKnowledgeSource",
       "aiAgentKnowledgeSource", "aiAutomation", "aiSession", "aiUsageLog", "aiCreditEntry",
       "followUpRule", "followUpRuleDepartment", "followUpRuleStep", "followUpExecution", "followUpExecutionLog",
       "automationFlow", "automationExecution",
@@ -440,6 +446,8 @@ export class MemoryPrisma {
           if (some && !children.some((child) => this.matches(relation.table, child, some))) return false;
           const every = (condition as { every?: Row }).every;
           if (every && !children.every((child) => this.matches(relation.table, child, every))) return false;
+          const none = (condition as { none?: Row }).none;
+          if (none && children.some((child) => this.matches(relation.table, child, none))) return false;
           continue;
         }
         const parent = this.rows(relation.table).find((candidate) => candidate.id === row[relation.localKey as string]);

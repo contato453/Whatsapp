@@ -72,7 +72,7 @@ export function serializeModels(ids: string[] | null): AiModelDto[] {
 type AgentWithRelations = AiAgent & {
   departments?: Array<{ department: Department }>;
   knowledgeSources?: Array<{ sourceId: string }>;
-  _count?: { sessions: number };
+  _count?: { sessions: number; selectedConversations?: number };
 };
 
 export function serializeAiAgentSummary(
@@ -96,6 +96,8 @@ export function serializeAiAgentSummary(
     sessionsCount: agent._count?.sessions ?? 0,
     costMicros: extras.costMicros,
     knowledgeSourceIds: (agent.knowledgeSources ?? []).map((link) => link.sourceId),
+    onlySelectedConversations: agent.onlySelectedConversations ?? false,
+    selectedConversationsCount: agent._count?.selectedConversations ?? 0,
     updatedAt: agent.updatedAt.toISOString(),
     createdAt: agent.createdAt.toISOString(),
   };
