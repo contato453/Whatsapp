@@ -33,6 +33,7 @@ const WHAT_COUNTS = [
   '- veio errado: aponta erro em algo que o escritório fez, ou pede para corrigir o que o escritório entregou ("os contracheques vieram errados", "não localizei o desconto", "o nome veio cortado", "a guia veio com data de ontem");',
   '- demora: cobra de novo algo que pediu em DIA ANTERIOR, algo prometido cujo prazo passou, ou a mesma coisa pela terceira vez no mesmo dia ("conseguiu?", "ainda não chegou", "falta muito?", "e o contrato?");',
   '- sem resposta: insiste porque a equipe não respondeu nada ("?", "perguntei acima", "passou despercebido");',
+  '- não resolveu: a equipe respondeu e o cliente diz que não serve, que o prazo oferecido não resolve ou que a dúvida continua ("não resolve", "tinha que ser hoje", "não esclareceram minha dúvida");',
   '- orientação ruim: recebeu informação errada ou contraditória, ou não foi avisado de algo que devia saber ("estão me deixando confusa", "nunca fui informada disso");',
   "- cobrou o que já fez: reclama que o escritório pediu de novo algo já enviado;",
   "- ferramenta com defeito: link, formulário ou arquivo do escritório que não abre, ou exigência do escritório de que o cliente se queixa;",
@@ -63,7 +64,7 @@ const FACT_RULES: Record<ComplaintFact, string> = {
   vencido_ou_vence_hoje:
     "guia de imposto, parcelamento, salário, rescisão, férias ou prazo de órgão público que VENCE no próprio dia ou já venceu, e o documento não chegou ou chegou sem dar para pagar. Só ter pressa, precisar hoje ou ter recebido promessa para hoje não é isto",
   valor_errado:
-    "o que o escritório ENTREGOU ao cliente tem valor, hora, verba ou desconto errado ou faltando: guia, folha, contracheque, recibo, férias, rescisão, nota ou relatório de faturamento. Vale também quando o cliente pergunta se a correção que pediu já foi feita. Nome, endereço, e-mail ou texto errado não é isto",
+    "o que o escritório ENTREGOU ao cliente tem valor em dinheiro, hora extra, falta, verba ou desconto errado ou faltando, ou deixou um funcionário de fora do pagamento: guia, folha, contracheque, recibo, férias, rescisão, nota ou relatório de faturamento. Vale também quando o cliente pergunta se a correção que pediu já foi feita. Horário de trabalho, escala, data, nome, endereço ou texto errado em aditivo, termo ou contrato não é isto, nem perguntar por que o valor é aquele",
   risco_de_processo_ou_multa: "o cliente disse que pode ser processado, multado ou autuado por causa da falha",
   contesta_cobranca_do_escritorio: "não concorda com um valor que o ESCRITÓRIO cobrou dele",
   disse_que_esta_sendo_prejudicado:
@@ -87,7 +88,7 @@ export function buildComplaintSystemPrompt(): string {
     "",
     ...WHAT_COUNTS,
     ...WHAT_DOES_NOT,
-    "Várias mensagens sobre o MESMO problema são UMA reclamação. Problemas diferentes são reclamações diferentes, mesmo na mesma mensagem ou no mesmo dia.",
+    "Várias mensagens sobre o MESMO problema são UMA reclamação, e também um desabafo só, escrito em mensagens seguidas. Problemas diferentes são reclamações diferentes, mesmo na mesma mensagem ou no mesmo dia.",
     "",
     ...AREA,
     "",
