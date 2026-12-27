@@ -3789,7 +3789,8 @@ pré-pago por API e só informa custo faturado a Admin key — a tela tenta, e s
 data marcada (GPT-4.1 e 4o em 14/01/2027; os de transcrição atuais em 26/02/2027), e chamada a
 modelo desligado é erro permanente: a IA larga o cliente no aviso de contingência. A data mora em
 `retiresOn`, no catálogo do shared, e a tela a mostra ao lado do modelo. Regras: (1) toda leitura
-de modelo configurado passa por `currentAiModel` (chat) ou `resolveTranscriptionModel` (áudio):
+de modelo configurado passa por `currentAiModel` (chat) ou `resolveTranscriptionModel` (áudio) — inclusive
+o Quality e o resumo de ligação, que liam o áudio por fora e quebrariam em 26/02:
 até a véspera vale a escolha gravada, a partir da data responde o sucessor (`gpt-6-luna`,
 `gpt-transcribe`). É rede de segurança para configuração esquecida, não o caminho da troca, que é
 na tela, testando; por isso não há migration mexendo em agente. (2) **Na linha GPT-6,

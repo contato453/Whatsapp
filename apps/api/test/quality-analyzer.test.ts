@@ -172,6 +172,21 @@ describe("motor do Quality", { timeout: 20_000 }, () => {
     chatReply = () => respostaValida();
   });
 
+  it.each([
+    ["2027-02-25T23:59:59Z", "gpt-4o-mini-transcribe"],
+    ["2027-02-26T00:00:00Z", "gpt-transcribe"],
+  ])("em %s transcreve com %s, sem ninguém trocar nada", async (now, model) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(now) });
+    try {
+      const runId = seedRun(db);
+      const analyzer = await buildAnalyzer(db);
+      await analyzer.run(runId);
+      expect(calls.transcriptions.map((request) => request.model)).toEqual([model]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("transcreve o áudio num passo e manda para a avaliação só o TEXTO, já mascarado", async () => {
     const runId = seedRun(db);
     const analyzer = await buildAnalyzer(db);
