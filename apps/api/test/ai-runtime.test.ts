@@ -1162,11 +1162,16 @@ describe("AiRuntime — conversas do piloto (lista de conversas do agente)", () 
     const message = inbound(s.db, s.conversationId, "Oi");
     await settle(s.runtime, s, message.id as string);
     s.db.rows("aiAgentConversation").splice(0);
+    const sentBefore = s.sent.length;
 
     const stopped = await s.runtime.stopSessionsOutsideSelection({ organizationId: ORG, agentId: s.agentId });
 
     expect(stopped).toBe(1);
     expect(s.db.rows("aiSession")[0]?.endReason).toBe("conversation_not_selected");
+    // Sem aviso de contingência ao cliente: sair do piloto é arrumação interna.
+    expect(s.sent).toHaveLength(sentBefore);
+    // A equipe recebe o resumo em nota interna, como em qualquer transferência.
+    expect(s.db.rows("internalNote").length).toBeGreaterThan(0);
   });
 
   it("o turno seguinte também encerra, se a conversa saiu da lista por fora da rota", async () => {
@@ -1183,6 +1188,7 @@ describe("AiRuntime — conversas do piloto (lista de conversas do agente)", () 
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(s.db.rows("aiSession")[0]?.endReason).toBe("conversation_not_selected");
+    expect(s.sent.map((entry) => entry.text)).toEqual(["Olá!"]);
   });
 });
 

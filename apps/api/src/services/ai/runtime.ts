@@ -145,6 +145,13 @@ interface TurnUsage {
   requests: number;
 }
 
+/**
+ * Encerramentos que não mandam o aviso de contingência ao cliente. Hoje só
+ * tirar a conversa da lista do piloto: é decisão interna de configuração, e
+ * o aviso faria o cliente notar uma troca que nada tem a ver com ele.
+ */
+const SILENT_END_REASONS: ReadonlySet<AiSessionEndReason> = new Set<AiSessionEndReason>(["conversation_not_selected"]);
+
 export class AiRuntime {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly chains = new Map<string, Promise<void>>();
@@ -1686,7 +1693,11 @@ export class AiRuntime {
   ): Promise<void> {
     const state = readSessionState(session.state);
     const creds = credentials ?? (await resolveCredentials(this.deps.prisma, this.deps.cipher, this.deps.logger, conversation.organizationId));
-    const fallback = config.handoff.fallbackMessage.trim();
+    // Sair da lista do piloto é arrumação interna, e o cliente não pode
+    // perceber: pedido do escritório ("não queria que o cliente recebesse
+    // msg de contingência"). A conversa vai para a fila humana do mesmo
+    // jeito, com o resumo em nota interna, só sem o aviso ao cliente.
+    const fallback = SILENT_END_REASONS.has(reason) ? "" : config.handoff.fallbackMessage.trim();
     if (fallback && creds) {
       try {
         await this.sendAiText(session, conversation, fallback, creds, config);

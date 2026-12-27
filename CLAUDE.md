@@ -3942,7 +3942,7 @@ agente só atende as conversas da lista, POR CIMA de departamento e tipo de conv
 (`agentServesSelectedConversation`, no shared); desligada (padrão), a lista é ignorada. Regras: (1)
 vale nas duas portas (automação e bloco de fluxo), entra na ESCOLHA da automação e alcança quem já
 está sendo atendido — tirar da lista ou ligar a restrição chama `stopSessionsOutsideSelection`, e o
-turno e a varredura conferem de novo (motivo `conversation_not_selected`); (2) não é versão do agente:
+turno e a varredura conferem de novo (motivo `conversation_not_selected`). **Esse encerramento é SILENCIOSO** (`SILENT_END_REASONS`, no runtime): a conversa vai para a fila humana com o resumo em nota interna, mas o cliente não recebe a mensagem de contingência, porque sair do piloto é arrumação interna (pedido do escritório); (2) não é versão do agente:
 a lista vale na hora e tem o próprio "Salvar conversas" no topo da tela do agente
 (`components/ai/agent-conversations.tsx`), pelas rotas `GET|PUT /ai/agents/:id/conversations` e
 `GET /ai/agents/:id/conversation-candidates`, todas `ai.agent.manage`; (3) quem configura vê e mexe só

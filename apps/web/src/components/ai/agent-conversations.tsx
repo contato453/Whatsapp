@@ -96,7 +96,7 @@ export function AgentConversations({ agentId, onSaved }: { agentId: string; onSa
     if (
       narrowing &&
       !window.confirm(
-        "Se o agente estiver atendendo alguma conversa que ficou de fora, esse atendimento é encerrado com a mensagem de contingência e vai para a fila humana. Salvar?",
+        "Se o agente estiver atendendo alguma conversa que ficou de fora, a IA para de responder nela e a conversa vai para a fila humana, sem nenhuma mensagem ao cliente. Salvar?",
       )
     ) {
       return;
