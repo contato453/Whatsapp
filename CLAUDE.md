@@ -5292,5 +5292,8 @@ Rotas: `GET /complaints/access`, `GET /complaints`, `POST /complaints/:id/review
 `complaints.report_sent`. Sem evento de tempo real: a leitura é de madrugada.
 
 **Medição**: teste 1 (27/12/2026, regras antigas, 23/11 a 23/12): 87 das 137 reclamações da CS,
-183 pesadas marcadas, 6 de 9 do Financeiro, US$ 0,41. Mudou prompt ou modelo? Repita o teste
-no mesmo período E em dias que não serviram para o ajuste, antes de ligar o envio.
+183 pesadas marcadas, 6 de 9 do Financeiro, US$ 0,41. Com as duas passadas (30/11 a 04/12 e 07 a
+18/12): 94 das 98 da CS e 7 das 7 do Financeiro na área certa, 88 pesadas marcadas, US$ 0,43. O
+relatório manual não é gabarito perfeito: boa parte do que sobra é reclamação pequena que ele não
+trouxe. Mudou prompt ou modelo? Repita o teste no mesmo período E em dias que não serviram para o
+ajuste, antes de ligar o envio.
