@@ -146,11 +146,30 @@ interface TurnUsage {
 }
 
 /**
- * Encerramentos que não mandam o aviso de contingência ao cliente. Hoje só
- * tirar a conversa da lista do piloto: é decisão interna de configuração, e
- * o aviso faria o cliente notar uma troca que nada tem a ver com ele.
+ * Encerramentos que não mandam o aviso de contingência ao cliente: todos os
+ * que são DECISÃO DA EQUIPE (desligar o agente, a automação ou o fluxo,
+ * tirar um departamento, um tipo de conversa ou a conversa do piloto). São
+ * arrumação interna, e o aviso faria o cliente notar uma troca que nada tem
+ * a ver com ele (pedido do escritório: "não queria que o cliente recebesse
+ * msg de contingência"). O aviso fica só para quando a IA FALHA no meio do
+ * atendimento (provedor, limite, orçamento): ali o cliente acabou de
+ * perguntar e ficaria no silêncio até alguém da equipe ver. Em todos os
+ * casos a conversa vai para a fila humana do mesmo jeito, com o resumo em
+ * nota interna e o aviso ao grupo da supervisão.
  */
-const SILENT_END_REASONS: ReadonlySet<AiSessionEndReason> = new Set<AiSessionEndReason>(["conversation_not_selected"]);
+const SILENT_END_REASONS: ReadonlySet<AiSessionEndReason> = new Set<AiSessionEndReason>([
+  "agent_disabled",
+  "automation_disabled",
+  "flow_disabled",
+  "conversation_type_excluded",
+  "department_excluded",
+  "conversation_not_selected",
+]);
+
+/** Este encerramento é decisão da equipe, e por isso não avisa o cliente? */
+export function isSilentEndReason(reason: AiSessionEndReason): boolean {
+  return SILENT_END_REASONS.has(reason);
+}
 
 export class AiRuntime {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1693,11 +1712,10 @@ export class AiRuntime {
   ): Promise<void> {
     const state = readSessionState(session.state);
     const creds = credentials ?? (await resolveCredentials(this.deps.prisma, this.deps.cipher, this.deps.logger, conversation.organizationId));
-    // Sair da lista do piloto é arrumação interna, e o cliente não pode
-    // perceber: pedido do escritório ("não queria que o cliente recebesse
-    // msg de contingência"). A conversa vai para a fila humana do mesmo
-    // jeito, com o resumo em nota interna, só sem o aviso ao cliente.
-    const fallback = SILENT_END_REASONS.has(reason) ? "" : config.handoff.fallbackMessage.trim();
+    // Desligamento feito pela equipe é arrumação interna, e o cliente não
+    // pode perceber (ver SILENT_END_REASONS). A conversa vai para a fila
+    // humana do mesmo jeito, com o resumo em nota interna, só sem o aviso.
+    const fallback = isSilentEndReason(reason) ? "" : config.handoff.fallbackMessage.trim();
     if (fallback && creds) {
       try {
         await this.sendAiText(session, conversation, fallback, creds, config);

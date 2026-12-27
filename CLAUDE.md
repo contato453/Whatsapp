@@ -3848,9 +3848,14 @@ alcançam a sessão viva, pelas duas pontas: `POST /ai/agents/:id/status` (para 
 e a **varredura** confere `agent.status` e `automation.active` a cada minuto — a rede de
 segurança para desligamento com a API fora do ar, mexido direto no banco, ou cujo
 encerramento falhou. Consequências que valem para qualquer mexida aqui: (1) o encerramento é
-o MESMO `finishWithFallback` (aviso de contingência ao cliente + transferência para a fila
-humana), nunca um corte mudo: desligar a IA é decisão do escritório, e o cliente não tem
-nada com isso; (2) o motivo `automation_disabled` é separado de `agent_disabled` de
+o MESMO `finishWithFallback` (resumo em nota interna + transferência para a fila humana +
+aviso ao grupo da supervisão), nunca um corte que deixa a conversa sem ninguém. **E é
+SILENCIOSO para o cliente** (`SILENT_END_REASONS` / `isSilentEndReason`, no runtime): todo
+desligamento feito pela equipe (agente, automação, fluxo, departamento, tipo de conversa e
+saída do piloto) encerra sem a mensagem de contingência, porque é arrumação interna e o
+cliente não pode notar a troca (pedido do escritório, 27/12/2026). A mensagem continua só
+quando a IA FALHA no meio do atendimento (provedor, limite de mensagens ou de tempo,
+orçamento), porque ali o cliente acabou de perguntar e ficaria no silêncio; (2) o motivo `automation_disabled` é separado de `agent_disabled` de
 propósito — o agente pode seguir no ar atendendo pelas outras portas, e quem lê o histórico
 precisa saber qual das duas chaves parou aquele atendimento; (3) sessão nascida de um **bloco
 de fluxo** tem `automationId` nulo e **não** é alcançada pelo interruptor da automação: quem
@@ -3942,7 +3947,7 @@ agente só atende as conversas da lista, POR CIMA de departamento e tipo de conv
 (`agentServesSelectedConversation`, no shared); desligada (padrão), a lista é ignorada. Regras: (1)
 vale nas duas portas (automação e bloco de fluxo), entra na ESCOLHA da automação e alcança quem já
 está sendo atendido — tirar da lista ou ligar a restrição chama `stopSessionsOutsideSelection`, e o
-turno e a varredura conferem de novo (motivo `conversation_not_selected`). **Esse encerramento é SILENCIOSO** (`SILENT_END_REASONS`, no runtime): a conversa vai para a fila humana com o resumo em nota interna, mas o cliente não recebe a mensagem de contingência, porque sair do piloto é arrumação interna (pedido do escritório); (2) não é versão do agente:
+turno e a varredura conferem de novo (motivo `conversation_not_selected`). **Esse encerramento é SILENCIOSO**, como todo desligamento feito pela equipe (`SILENT_END_REASONS`, no runtime): a conversa vai para a fila humana com o resumo em nota interna, mas o cliente não recebe a mensagem de contingência; (2) não é versão do agente:
 a lista vale na hora e tem o próprio "Salvar conversas" no topo da tela do agente
 (`components/ai/agent-conversations.tsx`), pelas rotas `GET|PUT /ai/agents/:id/conversations` e
 `GET /ai/agents/:id/conversation-candidates`, todas `ai.agent.manage`; (3) quem configura vê e mexe só

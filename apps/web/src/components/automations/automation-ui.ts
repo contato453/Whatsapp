@@ -9,6 +9,6 @@
 export function stoppedExecutionsMessage(count: number): string | null {
   if (count <= 0) return null;
   return count === 1
-    ? "1 atendimento que estava no fluxo foi encerrado; se havia IA nele, o cliente recebeu a mensagem de contingência e a conversa foi para a fila humana."
-    : `${count} atendimentos que estavam no fluxo foram encerrados; onde havia IA, os clientes receberam a mensagem de contingência e as conversas foram para a fila humana.`;
+    ? "1 atendimento que estava no fluxo foi encerrado; se havia IA nele, a conversa foi para a fila humana, sem mensagem ao cliente."
+    : `${count} atendimentos que estavam no fluxo foram encerrados; onde havia IA, as conversas foram para a fila humana, sem mensagem aos clientes.`;
 }

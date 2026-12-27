@@ -20,8 +20,8 @@ import { Card } from "@/components/ui";
 export function stoppedSessionsMessage(count: number): string | null {
   if (count <= 0) return null;
   return count === 1
-    ? "1 atendimento em andamento foi encerrado: o cliente recebeu a mensagem de contingência e a conversa foi para a fila humana."
-    : `${count} atendimentos em andamento foram encerrados: os clientes receberam a mensagem de contingência e as conversas foram para a fila humana.`;
+    ? "1 atendimento em andamento foi encerrado e a conversa foi para a fila humana, sem mensagem ao cliente."
+    : `${count} atendimentos em andamento foram encerrados e as conversas foram para a fila humana, sem mensagem aos clientes.`;
 }
 
 /** `select` nativo com o mesmo visual do `Input` do kit. */

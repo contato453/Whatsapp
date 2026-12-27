@@ -11,7 +11,7 @@ import {
 } from "@azvchat/shared";
 import { createSecretCipher } from "../src/lib/ai-secrets.js";
 import { resolveTranscriptionModel } from "../src/services/ai/attachments.js";
-import { AiRuntime } from "../src/services/ai/runtime.js";
+import { AiRuntime, isSilentEndReason } from "../src/services/ai/runtime.js";
 import { interruptAiSessionForHuman } from "../src/services/ai/session.js";
 import { normalizeCompany, type AzevedoOsClient } from "../src/services/azevedo-os-client.js";
 import type { AuditService } from "../src/modules/audit/service.js";
@@ -861,10 +861,11 @@ describe("AiRuntime — desligar alcança quem já está sendo atendido", () => 
     return s.db.rows("aiAutomation")[0] as Record<string, unknown>;
   }
 
-  it("desligar a automação encerra o atendimento que ela abriu, avisando o cliente", async () => {
+  it("desligar a automação encerra o atendimento que ela abriu, sem mensagem ao cliente", async () => {
     const s = await comSessaoAtiva();
     const automation = automacaoDe(s);
     automation.active = false;
+    const enviadasAntes = s.sent.length;
 
     const stopped = await s.runtime.stopSessionsForAutomation({ organizationId: ORG, automationId: automation.id as string });
 
@@ -872,9 +873,25 @@ describe("AiRuntime — desligar alcança quem já está sendo atendido", () => 
     const session = s.db.rows("aiSession")[0];
     expect(session?.status).toBe("stopped");
     expect(session?.endReason).toBe("automation_disabled");
-    // Cortar no meio sem avisar deixaria o cliente falando sozinho: o
-    // encerramento é o mesmo fallback + transferência de sempre.
-    expect(s.sent.at(-1)?.text).toContain("vou encaminhar você para um de nossos atendentes");
+    // Desligar é decisão da equipe: o cliente não recebe o aviso de
+    // contingência (pedido do escritório). A conversa vai para a fila humana
+    // do mesmo jeito, com o resumo em nota interna.
+    expect(s.sent).toHaveLength(enviadasAntes);
+    expect(s.db.rows("internalNote").length).toBeGreaterThan(0);
+  });
+
+  it("todo desligamento feito pela equipe é silencioso; a falha da IA continua avisando", async () => {
+    const silenciosos = [
+      "agent_disabled",
+      "automation_disabled",
+      "flow_disabled",
+      "conversation_type_excluded",
+      "department_excluded",
+      "conversation_not_selected",
+    ] as const;
+    const comAviso = ["provider_error", "message_limit", "duration_limit", "budget_exceeded"] as const;
+    for (const reason of silenciosos) expect(isSilentEndReason(reason)).toBe(true);
+    for (const reason of comAviso) expect(isSilentEndReason(reason)).toBe(false);
   });
 
   it("depois de desligada, a mensagem seguinte do cliente não é mais respondida pela IA", async () => {
