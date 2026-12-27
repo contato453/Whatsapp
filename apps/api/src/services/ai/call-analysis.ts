@@ -1,6 +1,5 @@
 import type { CallAnalysis, Prisma, PrismaClient } from "@azvchat/database";
 import {
-  AI_DEFAULT_TRANSCRIPTION_MODEL,
   AI_TRANSCRIPTION_LANGUAGE,
   CALL_ANALYSIS_LIMITS,
   estimateCostMicros,
@@ -13,6 +12,7 @@ import { AudioConversionError, type TranscriptionChunk } from "@azvchat/whatsapp
 import type { Logger } from "pino";
 import { AppError, NotFoundError } from "../../lib/errors.js";
 import type { SecretCipher } from "../../lib/ai-secrets.js";
+import { resolveTranscriptionModel } from "./attachments.js";
 import { loadAiSettings, loadBudgetState } from "./budget.js";
 import { resolveCredentials, type ResolvedCredentials } from "./credentials.js";
 import { AiProviderError } from "./provider.js";
@@ -149,7 +149,7 @@ async function runAnalysis(
 
   // PASSO 1 — TRANSCRIÇÃO, só se ainda não existe.
   if (row?.transcript == null) {
-    const transcriptionModel = aiSettings.transcriptionModel ?? AI_DEFAULT_TRANSCRIPTION_MODEL;
+    const transcriptionModel = resolveTranscriptionModel(aiSettings.transcriptionModel);
     const { text, truncated } = await transcribeRecording(deps, call, credentials, {
       model: transcriptionModel,
       timeoutMs: Math.max(aiSettings.timeoutMs, TRANSCRIPTION_TIMEOUT_FLOOR_MS),
