@@ -3902,6 +3902,21 @@ cai no aviso automático de "fora do expediente" (zero configuração) se
 nenhum fluxo a capturar antes; pelo bloco de fluxo, `startSessionForFlow`
 devolve `null` e o fluxo segue pela saída "Transferido / encerrado" de
 sempre — o mesmo caminho de quando não há agente configurado.
+**Desde 28/12/2026 o horário vale também para a sessão ABERTA** (pedido do
+Lincoln: "Jake só no expediente"). Antes ele só barrava o início, e no grupo
+do cliente a sessão fica aberta dias: o agente "só no expediente" respondia às
+22h. Agora `runTurn` confere o horário com a configuração ATUAL do agente
+(interruptor, como o status) e, fora dele, devolve `"deferred"`: a mensagem
+fica sem processar, nada sai ao cliente, `handleInbound` NÃO reenfileira (seria
+um laço até a abertura) e a varredura também pula a conversa até o horário
+abrir; na primeira volta dentro do expediente ela retoma o turno pendente.
+**Exceção por conversa**: `AiAgentConversation.anyHour` (migration
+`20261228180000_ai_agent_conversation_any_hour`), a caixa "A qualquer hora" da
+lista Conversas do piloto, vale com a restrição do piloto ligada ou não e passa
+por cima do horário nas três checagens (as duas portas de entrada e o turno).
+Existe para o grupo de teste do Lincoln, que ele quer sem limite. O
+`PUT /ai/agents/:id/conversations` aceita `anyHourConversationIds` OPCIONAL:
+ausente (aba antiga) mantém as marcas como estão.
 
 **`AiAgentConfig.advanced.conversationType`** — em que tipo de conversa o agente pode
 INICIAR atendimento: `any` (padrão), `individual` ("não responde grupo") ou `group`. **Morava
@@ -4046,6 +4061,29 @@ funcionários na folha, empresas do mesmo grupo), lido com tolerância e AUSENTE
 ele fica só no servidor, porque `serializeAzevedoOsCompany` monta o card campo a campo. Campo
 financeiro (honorário, faturamento, inadimplência) não tem leitor no contrato, de propósito, e há
 teste que fica vermelho se um deles chegar ao prompt.
+
+**RETORNO NO MESMO DIA** (`services/ai/same-day-return.ts`, pedido do Lincoln em
+28/12/2026: o "vou verificar" sem retorno foi a falha mais repetida no estudo de
+90 dias). Ligado no agente (`handoff.sameDayReturn`, desligado de fábrica), todo
+assunto que a IA passa à equipe e segue atendendo (`transfer_to_human` com
+`scope: "subject"` e `forward_request`) fica anotado em
+`AiSessionState.pendingReturns`. Se ninguém da equipe escrever na conversa até
+`sameDayReturnMinutesBeforeClose` (padrão 30) minutos antes do fim do expediente
+daquele dia, a varredura manda ao cliente `sameDayReturnMessage` (padrão "Ainda
+estou verificando o que você me pediu e trago o retorno por aqui assim que
+tiver.", primeira pessoa e sem prazo, pelas regras de 21/12), grava nota interna
+e avisa o grupo da supervisão ("*Cliente ainda sem retorno*", com o assunto e a
+hora em que foi passado). Regras: (1) uma vez por assunto, marcado ANTES de
+mandar, para uma falha no meio não repetir a mensagem a cada minuto; (2) a
+equipe entrando na conversa encerra a sessão (`human_takeover`) e leva os
+pendentes junto, então nada sai; conversa concluída ou arquivada também não;
+(3) assunto passado a menos de 30 min do horário de retorno (ou fora do
+expediente) vai para a primeira hora do próximo dia útil, sem passar do horário
+de retorno daquele dia; (4) o prazo é calculado na hora com o expediente ATUAL
+(`businessWindowFrom`, em `lib/business-schedule.ts`), e o retorno só sai com o
+escritório aberto; (5) vale também na conversa "A qualquer hora": o retorno
+segue o expediente. Limitação: o assunto resolvido pela própria IA depois, ou
+pela equipe fora da conversa, ainda gera o retorno.
 
 **TEMPO DE RESPOSTA, "DIGITANDO..." E REAÇÃO** (dezembro de 2026, pedido do Lincoln no
 teste do agente da CS: 15 s na primeira resposta, 10 s nas seguintes, "digitando..." 5 s depois

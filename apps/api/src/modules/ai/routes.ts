@@ -1100,6 +1100,7 @@ export async function aiRoutes(app: FastifyInstance, deps: AppDeps): Promise<voi
       departmentName: link.conversation.department?.name ?? null,
       addedAt: link.addedAt.toISOString(),
       addedBy: link.addedBy ?? null,
+      anyHour: link.anyHour === true,
     }));
     return {
       onlySelectedConversations: agent.onlySelectedConversations,
@@ -1163,6 +1164,12 @@ export async function aiRoutes(app: FastifyInstance, deps: AppDeps): Promise<voi
   const agentConversationsBody = z.object({
     onlySelectedConversations: z.boolean(),
     conversationIds: z.array(z.string().uuid()).max(AI_AGENT_MAX_SELECTED_CONVERSATIONS),
+    /**
+     * Das conversas da lista, as que o agente atende A QUALQUER HORA.
+     * Opcional: tela antiga que não manda o campo mantém as marcações como
+     * estão, em vez de apagá-las.
+     */
+    anyHourConversationIds: z.array(z.string().uuid()).max(AI_AGENT_MAX_SELECTED_CONVERSATIONS).optional(),
   });
 
   app.put("/ai/agents/:id/conversations", { preHandler: requirePermission(deps, "ai.agent.manage") }, async (request) => {
@@ -1217,6 +1224,15 @@ export async function aiRoutes(app: FastifyInstance, deps: AppDeps): Promise<voi
           skipDuplicates: true,
         });
       }
+      // "A qualquer hora": só nas conversas que esta pessoa mandou (e enxerga),
+      // as outras da lista ficam como estão.
+      if (body.anyHourConversationIds && wanted.length) {
+        const anyHour = new Set(body.anyHourConversationIds.filter((cid) => wantedSet.has(cid)));
+        const on = wanted.filter((cid) => anyHour.has(cid));
+        const off = wanted.filter((cid) => !anyHour.has(cid));
+        if (on.length) await tx.aiAgentConversation.updateMany({ where: { agentId: id, conversationId: { in: on } }, data: { anyHour: true } });
+        if (off.length) await tx.aiAgentConversation.updateMany({ where: { agentId: id, conversationId: { in: off } }, data: { anyHour: false } });
+      }
       if (agent.onlySelectedConversations !== body.onlySelectedConversations) {
         await tx.aiAgent.update({
           where: { id },
@@ -1240,6 +1256,7 @@ export async function aiRoutes(app: FastifyInstance, deps: AppDeps): Promise<voi
         onlySelectedConversations: body.onlySelectedConversations,
         added: toAdd,
         removed: toRemove,
+        anyHour: body.anyHourConversationIds ?? null,
         stoppedSessions,
       },
     });

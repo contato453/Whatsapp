@@ -10,6 +10,7 @@ import type { Server } from "socket.io";
 import type { Logger } from "pino";
 import { conversationAudience } from "../../realtime/socket.js";
 import { emitConversationAutomation } from "../../lib/conversation-automation.js";
+import { readPendingReturns, type PendingReturn } from "./same-day-return.js";
 
 /**
  * Ciclo de vida da SESSÃO de atendimento por IA — o que a Inbox mostra e o
@@ -27,6 +28,8 @@ export interface AiSessionState {
   actions: Array<{ tool: string; at: string }>;
   /** Estado de "aguardando o cliente" após follow-up agendado. */
   followupScheduledAt?: string | null;
+  /** Assuntos passados à equipe que esperam o retorno do mesmo dia (`same-day-return.ts`). */
+  pendingReturns?: PendingReturn[];
 }
 
 export function readSessionState(raw: unknown): AiSessionState {
@@ -45,6 +48,7 @@ export function readSessionState(raw: unknown): AiSessionState {
     intent: typeof input.intent === "string" ? input.intent : null,
     actions: Array.isArray(input.actions) ? input.actions.slice(-50) : [],
     followupScheduledAt: typeof input.followupScheduledAt === "string" ? input.followupScheduledAt : null,
+    pendingReturns: readPendingReturns(input.pendingReturns),
   };
 }
 

@@ -2508,6 +2508,10 @@ model AiAgentConversation {
   /// Quem pôs a conversa na lista (nulo = a pessoa saiu do cadastro).
   addedById      String?
   addedAt        DateTime @default(now())
+  /// O agente atende esta conversa A QUALQUER HORA, mesmo com o horário dele
+  /// limitado ao expediente (o grupo de teste do Lincoln, 28/12/2026). Vale
+  /// com a restrição do piloto ligada ou não.
+  anyHour        Boolean  @default(false)
 
   agent        AiAgent      @relation(fields: [agentId], references: [id], onDelete: Cascade)
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)

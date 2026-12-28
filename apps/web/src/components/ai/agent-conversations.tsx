@@ -17,11 +17,16 @@ import { Notice, Section, stoppedSessionsMessage } from "@/components/ai/ai-ui";
  * A busca mostra só o que quem configura enxerga, e as conversas da lista
  * fora do alcance dele aparecem como contagem e nunca são tocadas ao gravar.
  */
-type Selected = Pick<AiAgentConversationDto, "conversationId" | "title" | "type" | "instanceName" | "departmentName"> &
+type Selected = Pick<AiAgentConversationDto, "conversationId" | "title" | "type" | "instanceName" | "departmentName" | "anyHour"> &
   Partial<Pick<AiAgentConversationDto, "addedAt" | "addedBy">>;
 
 function sameList(a: Selected[], b: Selected[]): boolean {
-  const ids = (list: Selected[]) => list.map((item) => item.conversationId).sort().join(",");
+  // A marca "a qualquer hora" também conta como mudança a salvar.
+  const ids = (list: Selected[]) =>
+    list
+      .map((item) => `${item.conversationId}:${item.anyHour ? 1 : 0}`)
+      .sort()
+      .join(",");
   return ids(a) === ids(b);
 }
 
@@ -81,9 +86,14 @@ export function AgentConversations({ agentId, onSaved }: { agentId: string; onSa
         type: candidate.type,
         instanceName: candidate.instanceName,
         departmentName: candidate.departmentName,
+        anyHour: false,
       },
       ...list,
     ]);
+  }
+
+  function toggleAnyHour(conversationId: string, anyHour: boolean) {
+    setSelected((list) => list.map((item) => (item.conversationId === conversationId ? { ...item, anyHour } : item)));
   }
 
   function remove(conversationId: string) {
@@ -107,6 +117,7 @@ export function AgentConversations({ agentId, onSaved }: { agentId: string; onSa
       const result = await aiApi.saveAgentConversations(agentId, {
         onlySelectedConversations: onlySelected,
         conversationIds: selected.map((item) => item.conversationId),
+        anyHourConversationIds: selected.filter((item) => item.anyHour).map((item) => item.conversationId),
       });
       setOnlySelected(result.onlySelectedConversations);
       setSavedOnlySelected(result.onlySelectedConversations);
@@ -180,9 +191,22 @@ export function AgentConversations({ agentId, onSaved }: { agentId: string; onSa
                           .join(" · ")}
                       </p>
                     </div>
-                    <Button variant="outline" size="sm" onClick={() => remove(item.conversationId)} title="Tirar da lista">
-                      <X className="h-4 w-4" />
-                    </Button>
+                    <div className="flex shrink-0 items-center gap-3">
+                      <label
+                        className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-600"
+                        title="O agente atende esta conversa a qualquer hora, mesmo com o horário dele limitado ao expediente"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={item.anyHour}
+                          onChange={(event) => toggleAnyHour(item.conversationId, event.target.checked)}
+                        />
+                        A qualquer hora
+                      </label>
+                      <Button variant="outline" size="sm" onClick={() => remove(item.conversationId)} title="Tirar da lista">
+                        <X className="h-4 w-4" />
+                      </Button>
+                    </div>
                   </li>
                 ))}
                 {hiddenCount > 0 && (
@@ -244,6 +268,10 @@ export function AgentConversations({ agentId, onSaved }: { agentId: string; onSa
               </ul>
             )}
           </div>
+          <p className="text-xs text-slate-400">
+            &quot;A qualquer hora&quot; deixa o agente responder aquela conversa fora do expediente, mesmo com o horário
+            dele limitado ao expediente (por exemplo, um grupo de teste). Vale com a opção acima ligada ou não.
+          </p>
           {onlySelected && (
             <Notice tone="info">
               A conversa escolhida também precisa estar num departamento marcado no agente (ou sem departamento) e

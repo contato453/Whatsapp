@@ -34,7 +34,8 @@ export interface SupervisionNoticeDeps {
 export type SupervisionNoticeResult = "sent" | "no_target" | "failed";
 
 export interface SupervisionNoticeInput {
-  kind: "request" | "transfer";
+  /** `pending_return`: o retorno do mesmo dia saiu e ninguém da equipe respondeu ainda. */
+  kind: "request" | "transfer" | "pending_return";
   agentName: string;
   /** Nome exibido da conversa do cliente (o grupo do cliente, no caso da CS). */
   conversationTitle: string;
@@ -66,10 +67,16 @@ function clip(text: string, max: number): string {
 export function buildSupervisionNotice(input: SupervisionNoticeInput): string {
   const lines: string[] = [];
   const field = (label: string, value: string) => lines.push(`*${label}:* ${value}`);
-  lines.push(input.kind === "request" ? "*Solicitação de cliente*" : "*Atendimento passado para a equipe*");
+  const title =
+    input.kind === "request"
+      ? "*Solicitação de cliente*"
+      : input.kind === "pending_return"
+        ? "*Cliente ainda sem retorno*"
+        : "*Atendimento passado para a equipe*";
+  lines.push(title);
   field("Conversa", `${input.conversationTitle}${input.instanceName ? ` (${input.instanceName})` : ""}`);
   if (input.requester?.trim()) field("Quem pediu", clip(input.requester, 80));
-  field(input.kind === "request" ? "Pedido" : "Necessidade", clip(input.request, 600) || "não informado");
+  field(input.kind === "transfer" ? "Necessidade" : "Pedido", clip(input.request, 600) || "não informado");
   if (input.details?.trim()) field("Detalhes", clip(input.details, 1000));
   if (input.kind === "transfer" && input.reason?.trim()) field("Motivo", clip(input.reason, 300));
   field("Registrado por", input.agentName);

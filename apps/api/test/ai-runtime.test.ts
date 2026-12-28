@@ -3,6 +3,7 @@ import pino from "pino";
 import type { WhatsAppProvider } from "@azvchat/whatsapp";
 import {
   AI_ATTACHMENT_CONTEXT_LABELS,
+  DEFAULT_ATTENDANCE_SETTINGS,
   defaultAiAgentConfig,
   estimateTranscriptionCostMicros,
   readAiAttachmentInsight,
@@ -13,6 +14,7 @@ import { createSecretCipher } from "../src/lib/ai-secrets.js";
 import { resolveTranscriptionModel } from "../src/services/ai/attachments.js";
 import { AiRuntime, isSilentEndReason } from "../src/services/ai/runtime.js";
 import { interruptAiSessionForHuman } from "../src/services/ai/session.js";
+import { sameDayReturnDue } from "../src/services/ai/same-day-return.js";
 import { normalizeCompany, type AzevedoOsClient } from "../src/services/azevedo-os-client.js";
 import type { AuditService } from "../src/modules/audit/service.js";
 import { MemoryPrisma } from "./helpers/memory-prisma.js";
@@ -1634,5 +1636,245 @@ describe("AiRuntime — equipe respondendo pelo aparelho do chip", () => {
     expect(s.sent).toHaveLength(0);
     expect(s.db.rows("aiSession")).toHaveLength(0);
     expect(calls.filter((c) => c.url.endsWith("/chat/completions"))).toHaveLength(0);
+  });
+});
+
+/**
+ * Horário do agente e retorno no mesmo dia (pedido do Lincoln, 28/12/2026).
+ *
+ * Expediente padrão de fábrica: segunda a sexta, 8h às 18h, America/Sao_Paulo.
+ * 05/03/2026 é uma quinta; 06/03, sexta.
+ */
+describe("AiRuntime — horário do agente vale para a sessão aberta", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  function soNoExpediente() {
+    return scenario({
+      config: (config) => {
+        config.identity.sendGreeting = false;
+        config.advanced.scheduleMode = "business_hours";
+      },
+    });
+  }
+
+  it("fora do expediente a sessão aberta espera, e a varredura responde na abertura", async () => {
+    const s = soNoExpediente();
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Olá!"), () => openAiResponse("Bom dia! Vi sua mensagem.")], calls));
+
+    vi.setSystemTime(new Date("2026-03-05T10:00:00-03:00"));
+    const first = inbound(s.db, s.conversationId, "Oi");
+    await settle(s.runtime, s, first.id as string);
+    expect(s.sent.map((entry) => entry.text)).toEqual(["Olá!"]);
+
+    vi.setSystemTime(new Date("2026-03-05T22:00:00-03:00"));
+    const late = inbound(s.db, s.conversationId, "Está aí?");
+    await settle(s.runtime, s, late.id as string);
+    // Nada sai, o modelo nem é chamado, e a mensagem continua sem processar.
+    expect(s.sent).toHaveLength(1);
+    expect(calls.filter((call) => call.url.endsWith("/chat/completions"))).toHaveLength(1);
+    expect(s.db.rows("aiSession")[0]?.lastProcessedMessageId).toBe(first.id);
+    expect(s.db.rows("aiSession")[0]?.status).toBe("active");
+
+    // A varredura de madrugada também não responde.
+    vi.setSystemTime(new Date("2026-03-06T03:00:00-03:00"));
+    await s.runtime.sweep();
+    await vi.runAllTimersAsync();
+    expect(s.sent).toHaveLength(1);
+
+    // Na abertura do expediente, responde o que ficou.
+    vi.setSystemTime(new Date("2026-03-06T08:01:00-03:00"));
+    await s.runtime.sweep();
+    await vi.runAllTimersAsync();
+    expect(s.sent.map((entry) => entry.text)).toEqual(["Olá!", "Bom dia! Vi sua mensagem."]);
+    expect(s.db.rows("aiSession")[0]?.lastProcessedMessageId).toBe(late.id);
+  });
+
+  it("conversa marcada 'a qualquer hora' na lista do agente é atendida fora do expediente", async () => {
+    const s = soNoExpediente();
+    s.db.seed("aiAgentConversation", { agentId: s.agentId, conversationId: s.conversationId, anyHour: true });
+    vi.stubGlobal("fetch", mockFetch([() => openAiResponse("Olá, mesmo de madrugada!")], []));
+
+    vi.setSystemTime(new Date("2026-03-05T22:00:00-03:00"));
+    const message = inbound(s.db, s.conversationId, "Oi");
+    await settle(s.runtime, s, message.id as string);
+    expect(s.sent.map((entry) => entry.text)).toEqual(["Olá, mesmo de madrugada!"]);
+  });
+
+  it("na lista sem a marca, o horário continua valendo", async () => {
+    const s = soNoExpediente();
+    s.db.seed("aiAgentConversation", { agentId: s.agentId, conversationId: s.conversationId, anyHour: false });
+    const fetchMock = mockFetch([], []);
+    vi.stubGlobal("fetch", fetchMock);
+
+    vi.setSystemTime(new Date("2026-03-05T22:00:00-03:00"));
+    const message = inbound(s.db, s.conversationId, "Oi");
+    await settle(s.runtime, s, message.id as string);
+    expect(s.sent).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("AiRuntime — retorno ao cliente no mesmo dia", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const GROUP_CHAT = "120363000000000000@g.us";
+
+  function comRetorno(on = true) {
+    const s = scenario({
+      config: (config) => {
+        config.identity.sendGreeting = false;
+        config.handoff.sameDayReturn = on;
+        config.handoff.sameDayReturnMinutesBeforeClose = 30;
+      },
+    });
+    const group = s.db.seed("conversation", {
+      organizationId: ORG,
+      whatsappInstanceId: INSTANCE,
+      externalChatId: GROUP_CHAT,
+      type: "group",
+      title: "Supervisão",
+      customTitle: null,
+      status: "open",
+      assignedUserId: null,
+      assignedToAll: false,
+      departmentId: null,
+      archivedAt: null,
+      archivedByUserId: null,
+      lastMessageAt: null,
+      lastMessagePreview: null,
+      externalReference: null,
+      externalSource: null,
+      profilePicture: null,
+    });
+    for (const table of ["aiAgent", "aiAgentVersion"] as const) {
+      const row = s.db.rows(table)[0] as { config: ReturnType<typeof defaultAiAgentConfig> };
+      row.config.handoff.notifyConversationId = group.id as string;
+    }
+    return s;
+  }
+
+  async function passarAssunto(s: Scenario) {
+    vi.stubGlobal(
+      "fetch",
+      mockFetch(
+        [
+          () =>
+            openAiResponse(null, [
+              {
+                name: "transfer_to_human",
+                arguments: {
+                  reason: "Pediu o cancelamento do contrato",
+                  subject: "Cancelamento do contrato",
+                  need: "Cancelar o contrato com o escritório",
+                  summary: "",
+                  scope: "subject",
+                },
+              },
+            ]),
+          () => openAiResponse("Vou verificar e te retorno por aqui."),
+        ],
+        [],
+      ),
+    );
+    vi.setSystemTime(new Date("2026-03-05T10:00:00-03:00"));
+    const message = inbound(s.db, s.conversationId, "Quero cancelar o contrato");
+    await settle(s.runtime, s, message.id as string);
+  }
+
+  const toClient = (s: Scenario) => s.sent.filter((entry) => entry.chatId !== GROUP_CHAT).map((entry) => entry.text);
+  const toGroup = (s: Scenario) => s.sent.filter((entry) => entry.chatId === GROUP_CHAT).map((entry) => entry.text);
+
+  it("sem resposta da equipe, volta ao cliente 30 minutos antes do fim do expediente e avisa a supervisão, uma vez", async () => {
+    const s = comRetorno();
+    await passarAssunto(s);
+    expect(toClient(s)).toEqual(["Vou verificar e te retorno por aqui."]);
+    expect(toGroup(s)).toHaveLength(1); // o aviso do assunto passado
+    expect(s.db.rows("aiSession")[0]?.status).toBe("active");
+
+    vi.setSystemTime(new Date("2026-03-05T17:00:00-03:00"));
+    await s.runtime.sweep();
+    await vi.runAllTimersAsync();
+    expect(toClient(s)).toHaveLength(1);
+
+    vi.setSystemTime(new Date("2026-03-05T17:31:00-03:00"));
+    await s.runtime.sweep();
+    await vi.runAllTimersAsync();
+    expect(toClient(s)).toEqual([
+      "Vou verificar e te retorno por aqui.",
+      "Ainda estou verificando o que você me pediu e trago o retorno por aqui assim que tiver.",
+    ]);
+    const notices = toGroup(s);
+    expect(notices).toHaveLength(2);
+    expect(notices[1]).toContain("*Cliente ainda sem retorno*");
+    expect(notices[1]).toContain("Cancelamento do contrato (passado às 10:00)");
+    expect(s.db.rows("internalNote").some((note) => String(note.content).includes("RETORNO AO CLIENTE"))).toBe(true);
+
+    // Não repete.
+    vi.setSystemTime(new Date("2026-03-05T17:45:00-03:00"));
+    await s.runtime.sweep();
+    await vi.runAllTimersAsync();
+    expect(toClient(s)).toHaveLength(2);
+    expect(toGroup(s)).toHaveLength(2);
+  });
+
+  it("a equipe entrou na conversa: a IA para, e o retorno não sai", async () => {
+    const s = comRetorno();
+    await passarAssunto(s);
+    await interruptAiSessionForHuman(
+      { prisma: s.db.client(), io: { to: () => ({ emit: () => undefined }) } as never, logger: pino({ level: "silent" }) },
+      { organizationId: ORG, conversationId: s.conversationId, userId: "user-1", userName: "Ana" },
+    );
+
+    vi.setSystemTime(new Date("2026-03-05T17:31:00-03:00"));
+    await s.runtime.sweep();
+    await vi.runAllTimersAsync();
+    expect(toClient(s)).toEqual(["Vou verificar e te retorno por aqui."]);
+    expect(toGroup(s)).toHaveLength(1);
+  });
+
+  it("desligado no agente, nada volta ao cliente", async () => {
+    const s = comRetorno(false);
+    await passarAssunto(s);
+    vi.setSystemTime(new Date("2026-03-05T17:31:00-03:00"));
+    await s.runtime.sweep();
+    await vi.runAllTimersAsync();
+    expect(toClient(s)).toHaveLength(1);
+  });
+});
+
+describe("sameDayReturnDue — quando a IA volta ao cliente", () => {
+  const calendar = DEFAULT_ATTENDANCE_SETTINGS;
+  it("assunto de manhã: 30 minutos antes do fim do mesmo dia", () => {
+    expect(sameDayReturnDue(new Date("2026-03-05T10:00:00-03:00"), calendar, 30)?.toISOString()).toBe(
+      new Date("2026-03-05T17:30:00-03:00").toISOString(),
+    );
+  });
+  it("assunto colado no fim do dia: primeira hora do próximo dia útil", () => {
+    expect(sameDayReturnDue(new Date("2026-03-05T17:45:00-03:00"), calendar, 30)?.toISOString()).toBe(
+      new Date("2026-03-06T09:00:00-03:00").toISOString(),
+    );
+  });
+  it("sexta no fim do dia vai para segunda", () => {
+    expect(sameDayReturnDue(new Date("2026-03-06T17:50:00-03:00"), calendar, 30)?.toISOString()).toBe(
+      new Date("2026-03-09T09:00:00-03:00").toISOString(),
+    );
+  });
+  it("assunto à noite: antes do fim do próximo dia útil", () => {
+    expect(sameDayReturnDue(new Date("2026-03-05T22:00:00-03:00"), calendar, 30)?.toISOString()).toBe(
+      new Date("2026-03-06T17:30:00-03:00").toISOString(),
+    );
   });
 });

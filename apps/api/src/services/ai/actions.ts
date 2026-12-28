@@ -23,6 +23,7 @@ import { retrieveKnowledge, type KnowledgeSourceInput } from "./knowledge.js";
 import type { AiToolCall } from "./provider.js";
 import type { AiSessionState } from "./session.js";
 import { buildSupervisionNotice, sendSupervisionNotice } from "./supervision-notice.js";
+import { addPendingReturn } from "./same-day-return.js";
 
 /**
  * EXECUÇÃO das ferramentas que o modelo pede. O modelo SOLICITA; quem decide
@@ -290,6 +291,12 @@ export async function executeTool(
             }),
           },
         );
+        // Anotado para o retorno do mesmo dia, se ninguém da equipe responder.
+        env.state.pendingReturns = addPendingReturn(env.state.pendingReturns, {
+          subject: request,
+          requester: requester || null,
+          at: new Date(),
+        });
       }
       stamp(env.state, name);
       return done(
@@ -480,6 +487,11 @@ export async function executeTool(
               }),
             },
           );
+          env.state.pendingReturns = addPendingReturn(env.state.pendingReturns, {
+            subject: (subject || need || reason).trim(),
+            requester: env.state.collected.nome ?? null,
+            at: new Date(),
+          });
         }
         env.state.subject = subject || env.state.subject;
         stamp(env.state, name);
