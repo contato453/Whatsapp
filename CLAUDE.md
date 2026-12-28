@@ -4130,6 +4130,8 @@ recusa e registra em `toolsBlocked`. **O modelo pede; o backend decide. O prompt
 controle de acesso.** As terminais (`transfer_to_human`, `finish_conversation`,
 `schedule_followup`) encerram o laço: não há nova volta ao modelo.
 
+**Transferir SÓ O ASSUNTO** (pedido do escritório, 28/12/2026): `transfer_to_human` ganhou `scope`. Com `subject` (o padrão, e o que o prompt pede quase sempre) e o grupo da supervisão configurado, a ferramenta grava a nota interna "ASSUNTO PASSADO À EQUIPE", manda o aviso no grupo da supervisão e NÃO encerra a sessão: a IA segue respondendo os outros assuntos. Quem para a IA a partir daí é a equipe entrando na conversa, pelos três caminhos que já existiam (envio pelo AZVCHAT, pelo aparelho do chip ou pelo celular cadastrado, todos `human_takeover`). `conversation` é a transferência antiga, para pedido de falar com pessoa, pergunta séria sobre robô, cliente que não entende ou irritado. Sem grupo da supervisão, `subject` cai em `conversation`, porque ninguém saberia do assunto. Antes disso, uma transferência deixava a IA muda e o cliente que perguntava outra coisa ficava sem resposta.
+
 **Transferência**: resumo determinístico (`buildHandoffSummary`: cliente, assunto,
 necessidade, dados coletados, motivo, contagens) vira **nota interna** ANTES de a conversa
 mudar de sala; a conversa é roteada ao departamento do agente e ao responsável conforme o

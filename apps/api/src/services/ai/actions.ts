@@ -138,6 +138,11 @@ const schemas = {
     subject: z.string().max(300).default(""),
     need: z.string().max(1000).default(""),
     summary: z.string().max(4000).default(""),
+    // "subject": passa à equipe só este assunto e a IA segue atendendo os
+    // outros. "conversation": a conversa inteira vai para a equipe e a IA
+    // para. Ausente vale "subject", que é o caso comum (pedido do escritório,
+    // 28/12/2026: a IA ficava muda depois de passar um assunto só).
+    scope: z.enum(["subject", "conversation"]).default("subject"),
   }),
   forward_request: z.object({
     request: z.string().trim().min(3).max(1000),
@@ -430,7 +435,62 @@ export async function executeTool(
     }
 
     case "transfer_to_human": {
-      const { reason, subject, need, summary } = args as { reason: string; subject: string; need: string; summary: string };
+      const { reason, subject, need, summary, scope } = args as {
+        reason: string;
+        subject: string;
+        need: string;
+        summary: string;
+        scope: "subject" | "conversation";
+      };
+      // Passar SÓ O ASSUNTO: registra a nota e avisa a supervisão, como o
+      // forward_request, e a sessão continua ativa. Quem para a IA a partir
+      // daí é a equipe entrando na conversa (envio pelo AZVCHAT, pelo
+      // aparelho do chip ou pelo celular cadastrado), que já encerra a
+      // sessão como `human_takeover`. Sem grupo da supervisão não há quem
+      // saiba do assunto, então cai na transferência da conversa inteira.
+      const canHandOffSubject = live ? !!env.supervision?.targetConversationId : !!env.config.handoff.notifyConversationId;
+      if (scope === "subject" && canHandOffSubject) {
+        let notice: "sent" | "no_target" | "failed" | "simulated" = "simulated";
+        if (live && env.supervision) {
+          const noteLines = [`[${env.agent.name}] ASSUNTO PASSADO À EQUIPE: ${(subject || need || reason).trim()}`];
+          if (need.trim()) noteLines.push(`Necessidade: ${need.trim()}`);
+          noteLines.push(`Motivo: ${reason.trim()}`);
+          if (summary.trim()) noteLines.push(`Resumo: ${summary.trim()}`);
+          noteLines.push("A IA segue respondendo os outros assuntos até alguém da equipe entrar na conversa.");
+          await prisma.internalNote.create({
+            data: { organizationId: conversation.organizationId, conversationId: conversation.id, userId: null, content: noteLines.join("\n") },
+          });
+          notice = await sendSupervisionNotice(
+            { prisma, io: deps.io, logger: deps.logger, provider: deps.provider },
+            {
+              organizationId: conversation.organizationId,
+              targetConversationId: env.supervision.targetConversationId,
+              agentId: env.agent.id,
+              agentName: env.agent.name,
+              text: buildSupervisionNotice({
+                kind: "transfer",
+                agentName: env.agent.name,
+                conversationTitle: env.supervision.conversationTitle,
+                instanceName: env.supervision.instanceName,
+                requester: env.state.collected.nome ?? null,
+                request: need || subject || "",
+                details: summary || null,
+                reason,
+                link: env.supervision.link,
+              }),
+            },
+          );
+        }
+        env.state.subject = subject || env.state.subject;
+        stamp(env.state, name);
+        return done(
+          name,
+          (notice === "failed" || notice === "no_target"
+            ? "Assunto registrado na nota interna, mas o aviso ao grupo da supervisão não saiu. "
+            : "Assunto passado à equipe. ") +
+            "Diga ao cliente em uma frase, em primeira pessoa, que você vai verificar esse assunto e traz o retorno por aqui (no assunto financeiro, use a frase do financeiro), sem prometer prazo. Continue atendendo as outras dúvidas normalmente e não chame transfer_to_human de novo para o mesmo assunto.",
+        );
+      }
       env.state.subject = subject || env.state.subject;
       env.state.summary = summary || env.state.summary;
       stamp(env.state, name);

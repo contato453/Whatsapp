@@ -264,3 +264,69 @@ describe("a ferramenta e o prompt só aparecem com capacidade E grupo", () => {
     expect(prompt).not.toContain("a equipe vai cuidar e retorna");
   });
 });
+
+/**
+ * Passar SÓ O ASSUNTO (pedido do Lincoln, 28/12/2026): a IA ficava muda
+ * depois de transferir, e o cliente que perguntava outra coisa ficava sem
+ * resposta. Com o grupo da supervisão configurado, transferir o assunto
+ * avisa a equipe e a sessão continua; a conversa inteira só vai quando o
+ * modelo pede scope "conversation", ou quando não há grupo para avisar.
+ */
+describe("transfer_to_human — só o assunto, a IA segue atendendo", () => {
+  const transferCall = (scope?: "subject" | "conversation") => ({
+    id: "call-t",
+    name: "transfer_to_human",
+    arguments: {
+      reason: "Pediu cálculo de rescisão",
+      subject: "Rescisão da Maria",
+      need: "Calcular a rescisão",
+      summary: "Demissão sem justa causa em 10/01",
+      ...(scope ? { scope } : {}),
+    },
+  });
+
+  it("sem scope vale o assunto: nota, aviso no grupo e a IA não para", async () => {
+    const recorded = blank();
+    const deps = { prisma: fakePrisma(recorded), io, logger, azevedoOs: {} as AzevedoOsClient, provider: fakeProvider(recorded) };
+    const outcome = await executeTool(deps, env(configWithForward(), supervision), transferCall(), "live");
+    expect(outcome.executed).toBe(true);
+    expect(outcome.terminal).toBeNull();
+    expect(outcome.result).toContain("Continue atendendo");
+    expect(recorded.notes).toHaveLength(1);
+    expect(recorded.notes[0]!.data.content).toContain("ASSUNTO PASSADO À EQUIPE: Rescisão da Maria");
+    expect(recorded.sends).toEqual([expect.objectContaining({ instanceId: "inst-ia-lincoln" })]);
+    expect(recorded.sends[0]!.text).toContain("*Motivo:* Pediu cálculo de rescisão");
+  });
+
+  it("scope conversation encerra a IA como antes, sem aviso pela ferramenta", async () => {
+    const recorded = blank();
+    const deps = { prisma: fakePrisma(recorded), io, logger, azevedoOs: {} as AzevedoOsClient, provider: fakeProvider(recorded) };
+    const outcome = await executeTool(deps, env(configWithForward(), supervision), transferCall("conversation"), "live");
+    expect(outcome.terminal?.kind).toBe("transfer");
+    expect(recorded.notes).toHaveLength(0);
+    expect(recorded.sends).toHaveLength(0);
+  });
+
+  it("sem grupo da supervisão não há quem saiba do assunto: transfere a conversa", async () => {
+    const recorded = blank();
+    const deps = { prisma: fakePrisma(recorded), io, logger, azevedoOs: {} as AzevedoOsClient, provider: fakeProvider(recorded) };
+    const outcome = await executeTool(deps, env(configWithForward(true, null), null), transferCall("subject"), "live");
+    expect(outcome.terminal?.kind).toBe("transfer");
+  });
+
+  it("no testador mostra o comportamento novo sem gravar nem enviar", async () => {
+    const recorded = blank();
+    const deps = { prisma: fakePrisma(recorded), io, logger, azevedoOs: {} as AzevedoOsClient, provider: fakeProvider(recorded) };
+    const outcome = await executeTool(deps, env(configWithForward(), null), transferCall(), "dryRun");
+    expect(outcome.terminal).toBeNull();
+    expect(recorded.notes).toHaveLength(0);
+    expect(recorded.sends).toHaveLength(0);
+  });
+
+  it("o prompt explica os dois escopos quando há grupo da supervisão", () => {
+    const config = configWithForward();
+    const tools = buildToolDefinitions(config, { hasKnowledge: false, canLookupCompany: false, tagNames: [], collectFieldKeys: [], canForward: true });
+    const transfer = tools.find((tool) => tool.name === "transfer_to_human");
+    expect(JSON.stringify(transfer?.parameters)).toContain("conversation");
+  });
+});
