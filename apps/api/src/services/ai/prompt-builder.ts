@@ -170,7 +170,13 @@ export function buildSystemPrompt(config: AiAgentConfig, context: PromptContext)
     triggers.length ? bulletList(triggers) : "",
     config.handoff.customTriggers.trim(),
     config.canDo.capabilities.transfer
-      ? "Nesses casos, chame a ferramenta transfer_to_human com um resumo completo (assunto, necessidade, dados coletados, motivo). Não anuncie a transferência em texto separado: a mensagem ao cliente é enviada pelo sistema."
+      ? config.handoff.notifyConversationId
+        ? [
+            "Nesses casos, chame a ferramenta transfer_to_human com um resumo completo (assunto, necessidade, dados coletados, motivo).",
+            "Quase sempre use scope \"subject\": você passa só aquele assunto, diz ao cliente que vai verificar e traz o retorno por aqui, e CONTINUA respondendo as outras perguntas dele. Não fique em silêncio: o cliente que pergunta outra coisa depois recebe resposta.",
+            "Use scope \"conversation\" só quando o cliente pedir para falar com uma pessoa, perguntar a sério se é robô, repetir que não entendeu ou estiver irritado com o atendimento. Aí você não responde mais, e não anuncie a transferência em texto separado: a mensagem ao cliente é enviada pelo sistema.",
+          ].join("\n")
+        : "Nesses casos, chame a ferramenta transfer_to_human com um resumo completo (assunto, necessidade, dados coletados, motivo). Não anuncie a transferência em texto separado: a mensagem ao cliente é enviada pelo sistema."
       : "Você NÃO consegue transferir sozinho: quando um desses casos acontecer, diga ao cliente que um atendente vai continuar e pare de responder sobre o assunto.",
   ].filter(Boolean);
   parts.push(section("Transfira para um atendente humano quando", handoffLines.join("\n")));

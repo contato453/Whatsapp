@@ -184,14 +184,19 @@ export function buildToolDefinitions(config: AiAgentConfig, context: ToolContext
     tools.push(
       definition(
         "transfer_to_human",
-        "Transfere o atendimento para um atendente humano. Use quando uma regra de transferência se aplicar. Depois desta chamada você NÃO responde mais.",
+        "Passa um assunto, ou a conversa inteira, para um atendente humano. Use quando uma regra de transferência se aplicar. Com scope \"subject\" (o normal) você passa só aquele assunto e CONTINUA respondendo os outros. Com scope \"conversation\" a conversa inteira vai para a equipe e você NÃO responde mais: use só quando o cliente pedir para falar com uma pessoa, perguntar a sério se é robô, repetir que não entendeu, ou estiver irritado com o atendimento.",
         {
           reason: { type: "string", description: "Motivo da transferência, em uma frase" },
           subject: { type: "string", description: "Assunto do atendimento" },
           need: { type: "string", description: "O que o cliente precisa, em uma ou duas frases" },
           summary: { type: "string", description: "Resumo do que foi conversado, para o atendente continuar sem perguntar tudo de novo" },
+          scope: {
+            type: "string",
+            enum: ["subject", "conversation"],
+            description: "subject = só este assunto vai para a equipe e você segue atendendo; conversation = a conversa inteira vai para a equipe e você para",
+          },
         },
-        ["reason", "subject", "need", "summary"],
+        ["reason", "subject", "need", "summary", "scope"],
       ),
     );
   }
