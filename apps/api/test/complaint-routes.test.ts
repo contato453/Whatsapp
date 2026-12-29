@@ -50,9 +50,7 @@ const list = (area: string) => `/complaints?area=${area}&from=2026-12-01&to=2026
 const body = (over: object = {}) => ({
   enabled: true,
   sendEnabled: true,
-  heavyAlertEnabled: true,
-  reportWeekday: 1,
-  sendTime: "08:00",
+  sendTime: "19:00",
   model: null,
   instanceIds: [CHIP],
   excludedConversationIds: [],
@@ -168,7 +166,7 @@ describe("reclamações: configuração", { timeout: 20_000 }, () => {
   it("salva, e ligar não dispara leitura no mesmo dia", async () => {
     const response = await call(ADMIN, "PUT", "/complaints/settings", body());
     expect(response.statusCode).toBe(200);
-    expect(response.json().settings).toMatchObject({ enabled: true, instanceIds: [CHIP], reportWeekday: 1 });
+    expect(response.json().settings).toMatchObject({ enabled: true, instanceIds: [CHIP], sendTime: "19:00" });
     expect(db.rows("complaintSettings")[0]?.lastNightlyDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(db.rows("complaintViewer")).toHaveLength(2);
   });
@@ -187,6 +185,14 @@ describe("reclamações: configuração", { timeout: 20_000 }, () => {
     expect(refused.statusCode).toBe(422);
     expect(refused.json().error).toBe("report_exposed");
     expect((await call(ADMIN, "PUT", "/complaints/settings", body({ sendEnabled: false }))).statusCode).toBe(200);
+  });
+
+  it("a prévia mostra o texto do dia, só para o administrador, e não manda nada", async () => {
+    const day = { area: "cs", date: "2026-12-10" };
+    expect((await call(DIRETORA, "POST", "/complaints/report-preview", day)).statusCode).toBe(403);
+    const response = await call(ADMIN, "POST", "/complaints/report-preview", day);
+    expect(response.json().text).toContain("*Leves, em aberto:*\n\n1. Padaria Aurora: Demora.");
+    expect(db.rows("complaintDelivery")).toHaveLength(0);
   });
 
   it("recusa atendente na lista e teste longo demais", async () => {

@@ -1563,6 +1563,8 @@ export const complaintsApi = {
     }>("/complaints/settings"),
   saveSettings: (input: ComplaintSettingsDto) =>
     api.put<{ settings: ComplaintSettingsDto }>("/complaints/settings", input).then((d) => d.settings),
+  previewReport: (input: { area: ComplaintArea; date: string; test: boolean }) =>
+    api.post<{ text: string }>("/complaints/report-preview", input).then((d) => d.text),
   runs: () => api.get<{ runs: ComplaintRunDto[] }>("/complaints/runs").then((d) => d.runs),
   startTest: (input: { from: string; to: string }) =>
     api.post<{ run: ComplaintRunDto }>("/complaints/runs", input).then((d) => d.run),

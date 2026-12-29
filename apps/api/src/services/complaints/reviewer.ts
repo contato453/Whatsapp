@@ -458,7 +458,7 @@ export class ComplaintReviewer {
           where: { id: item.id },
           data: {
             situation: update.situacao,
-            ...(update.insistiu ? { repeatCount: { increment: 1 } } : {}),
+            ...(update.insistiu ? { repeatCount: { increment: 1 }, repeatedAt: context.to } : {}),
             ...(update.como_foi_tratada ? { outcome: update.como_foi_tratada } : {}),
           },
         });
@@ -470,7 +470,7 @@ export class ComplaintReviewer {
         if (original) {
           await prisma.complaint.update({
             where: { id: original.id },
-            data: { repeatCount: { increment: 1 }, situation: item.found.situacao },
+            data: { repeatCount: { increment: 1 }, repeatedAt: context.to, situation: item.found.situacao },
           });
         }
       }

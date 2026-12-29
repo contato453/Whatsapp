@@ -5288,15 +5288,16 @@ internet e sem usar o login de uma pessoa. Código:
 
 ## 28. Reclamações: o agente revisor
 
-Lê as conversas toda madrugada, separa as RECLAMAÇÕES e, com o envio ligado, manda um
-relatório semanal e o aviso das pesadas em grupos de WhatsApp da equipe. Decidido com o
+Lê as conversas uma vez por dia, separa as RECLAMAÇÕES e, com o envio ligado, manda um
+relatório DIÁRIO, de segunda a sexta, no grupo de WhatsApp da equipe. Decidido com o
 Lincoln em dezembro de 2026: só reclamação (qualidade e tempo de resposta são do Quality),
 só os números CS, Implantação e Financeiro, CS e Financeiro sempre separados, e o menor
 custo possível (cerca de US$ 2 por mês nesse recorte, estimativa). **Nasce desligado**, com
 duas chaves independentes: `enabled` (ler) e `sendEnabled` (mandar no WhatsApp).
 
 Contrato e contas em `packages/shared/src/complaints.ts`; leitura em
-`services/complaints/reviewer.ts`; relógio e envio em `services/complaints/worker.ts`;
+`services/complaints/reviewer.ts`; relógio e envio em `services/complaints/worker.ts`; texto do
+relatório em `services/complaints/daily-report.ts` (o mesmo no envio e na prévia);
 material, prompt, resposta, máscara, mensagens e acesso em `lib/complaints/`; rotas em
 `modules/complaints/routes.ts`; tela em `/complaints`. Migration `20261227180000_complaints`.
 
@@ -5308,6 +5309,24 @@ material, prompt, resposta, máscara, mensagens e acesso em `lib/complaints/`; r
   derruba: vale a leitura. `ComplaintSettings.model` é o modelo da CONFERÊNCIA.
 - **A IA aponta FATOS, e o código dá a gravidade** (`COMPLAINT_FACTS`, `classifyComplaint`, no
   shared). Perguntar "pesada ou leve?" rendeu 183 pesadas onde a leitura humana viu 53.
+  **Todo erro do escritório é pesada** (regra do Lincoln, 28/12/2026), mesmo já corrigido e sem
+  prejuízo: fato `erro_do_escritorio`, impacto "Erro do escritório". Demora e documento que não
+  chegou, sem erro no conteúdo, seguem leves; dado que o cliente mandou errado não conta. Vale
+  daqui para a frente: linha já gravada não é reclassificada.
+- **RELATÓRIO DIÁRIO às 19h, de segunda a sexta** (pedido do Lincoln, 28/12/2026; substituiu o
+  semanal e o aviso das pesadas, que nunca foram ligados; as colunas `reportWeekday`,
+  `heavyAlertEnabled` e `alertedAt` ficaram sem uso). **Com o envio ligado a leitura roda 10
+  minutos antes** (`readLeadMinutes`), e não às 3h: a trava `lastNightlyDate` leva a hora junto,
+  senão o dia já lido de madrugada sairia sem as reclamações da tarde. Leitura que falha antes do
+  envio é tentada até 3 vezes; sobrando falha, o texto avisa "Atenção: leitura incompleta". Dia sem
+  reclamação também manda, porque silêncio pareceria defeito.
+- **O período é "desde o último relatório que SAIU"**, pela hora em que a reclamação foi
+  encontrada (`createdAt`): o que chega depois das 19h, e o fim de semana, entra no próximo. A de
+  um dia anterior só volta se o cliente cobrou de novo (`Complaint.repeatedAt`).
+- **O relatório conta CLIENTES, não registros** (`groupByClient`): uma pesada torna o cliente
+  pesado, uma em aberto o deixa em aberto. TODOS são descritos, leves inclusive, em quatro blocos.
+  Cliente com mais de um registro passa por UMA chamada de IA que junta os assuntos
+  (`describeClients`); sem IA, vale o texto direto dos registros, e nenhum some.
 - **Quem é da equipe sai de `lib/complaints/team.ts`**: telefone, nome do cadastro (inativos
   também), assinatura "*Nome:*" e as PESSOAS marcadas em "Conversas da equipe". Em grupo o
   remetente costuma vir só com `@lid`, e milhares de respostas da equipe iam à IA como cliente.
@@ -5338,23 +5357,25 @@ material, prompt, resposta, máscara, mensagens e acesso em `lib/complaints/`; r
   grupo escolhido; quem escolhe o grupo na tela escolhe o número junto. O envio é
   `lib/group-notice.ts`, a mesma função do resumo para a supervisão (seção 20).
 - **Um envio, uma linha** em `ComplaintDelivery`, gravada ANTES de mandar. Só falha do WhatsApp
-  é repetida (3 vezes); linha presa em `sending` nunca. Ligar o envio depois da hora espera a
-  próxima semana.
+  é repetida (3 vezes); linha presa em `sending` nunca. Ligar o envio depois da hora espera o
+  próximo dia útil.
 - **O TESTE** (`POST /complaints/runs`) lê um período passado (até 45 dias, teto de US$ 0,60),
   grava com `isTest`, apaga o teste anterior e não mexe em marca, relatório nem WhatsApp.
   `GET /integrations/read/complaints?test=true` entrega o resultado para comparar com o
-  relatório feito à mão.
-- Tetos: US$ 0,50 por noite; o orçamento mensal da IA também barra. Consumo no tipo próprio
+  relatório feito à mão, e a prévia do relatório pode ser montada com ele.
+- Tetos: US$ 0,50 por leitura; o orçamento mensal da IA também barra. Consumo no tipo próprio
   `complaints`, nunca em `chat`.
 
 Rotas: `GET /complaints/access`, `GET /complaints`, `POST /complaints/:id/review`,
-`GET|PUT /complaints/settings`, `GET|POST /complaints/runs`. Auditoria:
+`GET|PUT /complaints/settings`, `GET|POST /complaints/runs`, `POST /complaints/report-preview`
+(só administrador; mostra o texto de um dia, sem mandar). Auditoria:
 `complaints.settings_updated`, `complaints.reviewed`, `complaints.test_requested`,
-`complaints.report_sent`. Sem evento de tempo real: a leitura é de madrugada.
+`complaints.report_sent`. Sem evento de tempo real: a leitura é uma por dia.
 
 **Medição**: teste 1 (27/12/2026, regras antigas, 23/11 a 23/12): 87 das 137 reclamações da CS,
 183 pesadas marcadas, 6 de 9 do Financeiro, US$ 0,41. Com as duas passadas (30/11 a 04/12 e 07 a
 18/12): 94 das 98 da CS e 7 das 7 do Financeiro na área certa, 88 pesadas marcadas, US$ 0,43. O
 relatório manual não é gabarito perfeito: boa parte do que sobra é reclamação pequena que ele não
-trouxe. Mudou prompt ou modelo? Repita o teste no mesmo período E em dias que não serviram para o
+trouxe. Última versão antes do relatório diário: 129 das 137, 9 das 9 do Financeiro e, em dias fora
+do ajuste (17 e 18/11), 16 das 18. Mudou prompt ou modelo? Repita o teste no mesmo período E em dias que não serviram para o
 ajuste, antes de ligar o envio.

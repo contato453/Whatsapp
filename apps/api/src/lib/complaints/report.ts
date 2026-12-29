@@ -1,98 +1,128 @@
 import {
-  COMPLAINT_AREA_LABELS,
-  COMPLAINT_SITUATION_LABELS,
+  WEEKDAY_LABELS,
+  compareComplaints,
   type ComplaintArea,
   type ComplaintDto,
-  type ComplaintSummaryDto,
+  type ComplaintSeverity,
+  type ComplaintSituation,
 } from "@azvchat/shared";
-import { addCivilDays, civilDateIn, weekdayOf, zonedTimeToUtc, type CivilDate } from "../../modules/dashboard/metrics.js";
+import { weekdayOf, type CivilDate } from "../../modules/dashboard/metrics.js";
 import { whatsappSafe } from "./masking.js";
 
 /**
- * AS MENSAGENS DO GRUPO. Regra do escritório: rótulo em negrito e UMA LINHA EM
- * BRANCO entre os campos. CPF, telefone, senha e valor não circulam em grupo
- * (`whatsappSafe` em todo texto que veio do cliente ou da IA).
+ * A MENSAGEM DO GRUPO, no formato que o dono do escritório aprovou em
+ * 28/12/2026: rótulo em negrito, UMA LINHA EM BRANCO entre os campos e TODAS as
+ * reclamações descritas, leves inclusive, com o que foi feito em cada uma.
+ * CPF, telefone, senha e valor não circulam em grupo (`whatsappSafe`).
  */
 
 export const civilKey = (date: CivilDate): string =>
   `${date.year}-${String(date.month).padStart(2, "0")}-${String(date.day).padStart(2, "0")}`;
 
-const shortDate = (date: CivilDate): string =>
-  `${String(date.day).padStart(2, "0")}/${String(date.month).padStart(2, "0")}`;
+/** "segunda, 28/12" */
+export const dayLabel = (date: CivilDate): string =>
+  `${(WEEKDAY_LABELS[weekdayOf(date) as keyof typeof WEEKDAY_LABELS] ?? "").toLowerCase().replace(/-feira$/, "")}, ${String(date.day).padStart(2, "0")}/${String(date.month).padStart(2, "0")}`;
 
-export interface ReportWeek {
-  /** "AAAA-MM-DD" do primeiro dia: a chave que impede mandar a semana duas vezes. */
+type ReportItem = ComplaintDto & { companyKey: string; repeated?: boolean };
+
+/** Um cliente, com tudo que ele reclamou no período. */
+export interface ClientGroup {
   key: string;
-  from: Date;
-  /** Fim EXCLUSIVO: a meia-noite do dia do relatório. */
-  to: Date;
-  label: string;
+  name: string;
+  /** Uma pesada torna o cliente pesado; uma em aberto o deixa em aberto. */
+  severity: ComplaintSeverity;
+  situation: ComplaintSituation;
+  /** Da mais grave para a mais leve. */
+  items: ReportItem[];
 }
 
-/** Os sete dias fechados antes do dia do relatório mais recente. */
-export function lastReportWeek(now: Date, timeZone: string, reportWeekday: number): ReportWeek {
-  const today = civilDateIn(timeZone, now);
-  const end = addCivilDays(today, -((weekdayOf(today) - reportWeekday + 7) % 7));
-  const start = addCivilDays(end, -7);
-  return {
-    key: civilKey(start),
-    from: zonedTimeToUtc(timeZone, start, 0, 0),
-    to: zonedTimeToUtc(timeZone, end, 0, 0),
-    label: `${shortDate(start)} a ${shortDate(addCivilDays(end, -1))}`,
-  };
+/** O grupo do WhatsApp se chama "Cliente ⇆ Contabilidade": sobra o cliente. */
+export const clientName = (title: string): string =>
+  whatsappSafe(title, 80).replace(/\s*[⇆⇄↔]\s*contabilidade\s*$/i, "").trim() || whatsappSafe(title, 80);
+
+/**
+ * A leitura aponta cada queixa, e o relatório conta CLIENTES: em 28/12, 19
+ * apontamentos eram de poucos clientes, e a mesma empresa ocupava seis linhas.
+ */
+export function groupByClient(items: ReportItem[]): ClientGroup[] {
+  const groups = new Map<string, ClientGroup>();
+  for (const item of [...items].sort(compareComplaints)) {
+    const group = groups.get(item.companyKey);
+    if (!group) {
+      groups.set(item.companyKey, {
+        key: item.companyKey,
+        name: clientName(item.companyName),
+        severity: item.severity,
+        situation: item.situation,
+        items: [item],
+      });
+      continue;
+    }
+    group.items.push(item);
+    if (item.situation === "aberta") group.situation = "aberta";
+  }
+  return [...groups.values()];
 }
 
-export function complaintsLink(webOrigin: string | null | undefined, params: Record<string, string>): string | null {
-  if (!webOrigin || !/^https?:\/\//.test(webOrigin)) return null;
-  return `${webOrigin.replace(/\/+$/, "")}/complaints?${new URLSearchParams(params).toString()}`;
+const sentence = (text: string, max: number): string => {
+  const clean = whatsappSafe(text, max).trim();
+  return /[.!?…]$/.test(clean) ? clean : `${clean}.`;
+};
+
+/** O texto sem IA: o único caminho com uma queixa só, e a rede quando ela falha. */
+export function plainDescription(group: ClientGroup): string {
+  const parts = group.items.flatMap((item) => [
+    sentence(item.reason, 160),
+    ...(item.outcome ? [sentence(item.outcome, 180)] : []),
+  ]);
+  if (group.items.some((item) => item.repeated)) parts.push("O cliente voltou a cobrar.");
+  return parts.join(" ");
 }
 
-const situation = (item: ComplaintDto) => COMPLAINT_SITUATION_LABELS[item.situation].toLowerCase();
-
-export function buildWeeklyReport(input: {
+export function buildDailyReport(input: {
   area: ComplaintArea;
-  week: ReportWeek;
-  summary: ComplaintSummaryDto;
-  /** A leitura não cobriu a semana inteira (falhou, ou começou no meio dela). */
+  day: CivilDate;
+  /** Preenchido quando o relatório cobre mais que um dia, como na segunda. */
+  since: CivilDate | null;
+  groups: ClientGroup[];
+  /** Descrição por cliente; quem não está aqui usa o texto sem IA. */
+  descriptions: Map<string, string>;
+  /** A leitura falhou ou não chegou até a hora do relatório. */
   incomplete: boolean;
-  link: string | null;
 }): string {
-  const { summary } = input;
-  const fields = [`*Reclamações ${input.area === "cs" ? "da CS" : "do Financeiro"}:* ${input.week.label}`];
-  if (summary.total === 0) {
-    fields.push("*Total:* nenhuma reclamação encontrada na semana");
+  const { groups } = input;
+  const count = (severity: ComplaintSeverity) => groups.filter((group) => group.severity === severity).length;
+  const plural = (total: number, one: string, many: string) => `${total} ${total === 1 ? one : many}`;
+  const fields = [`*Reclamações ${input.area === "cs" ? "da CS" : "do Financeiro"}:* ${dayLabel(input.day)}`];
+  if (input.since) fields.push(`*Período:* desde o relatório de ${dayLabel(input.since)}`);
+  if (groups.length === 0) {
+    fields.push("*Total:* nenhuma reclamação encontrada");
   } else {
     fields.push(
-      `*Total:* ${summary.total}, sendo ${summary.heavy} ${summary.heavy === 1 ? "pesada" : "pesadas"} e ${summary.light} ${summary.light === 1 ? "leve" : "leves"}`,
-      `*Em aberto:* ${summary.open}`,
-      `*Conferidas pela equipe:* ${summary.confirmed} de ${summary.total}`,
-      `*Mais graves:*\n${summary.top
-        .map((item, index) => `${index + 1}. ${whatsappSafe(item.companyName, 60)}: ${whatsappSafe(item.reason, 140)}, ${situation(item)}`)
-        .join("\n")}`,
-      `*Empresas com mais reclamações:* ${summary.companies.map((company) => `${whatsappSafe(company.name, 60)} (${company.total})`).join(", ")}`,
+      `*Total:* ${plural(groups.length, "cliente", "clientes")}, sendo ${plural(count("pesada"), "caso pesado", "casos pesados")} e ${plural(count("leve"), "leve", "leves")}`,
+      `*Em aberto:* ${groups.filter((group) => group.situation === "aberta").length}`,
     );
+    const sections = [
+      ["Pesadas, em aberto", "pesada", "aberta"],
+      ["Pesadas, resolvidas", "pesada", "resolvida"],
+      ["Leves, em aberto", "leve", "aberta"],
+      ["Leves, resolvidas", "leve", "resolvida"],
+    ] as const;
+    for (const [title, severity, situation] of sections) {
+      const section = groups.filter((group) => group.severity === severity && group.situation === situation);
+      if (section.length === 0) continue;
+      fields.push(
+        `*${title}:*`,
+        ...section.map(
+          (group, index) =>
+            `${index + 1}. ${group.name}: ${input.descriptions.get(group.key) ?? plainDescription(group)}`,
+        ),
+      );
+    }
   }
-  // Leitura que falhou precisa aparecer: sem isto, uma semana sem ler sairia
-  // como uma semana sem reclamação.
+  // Sem isto, um dia sem ler sairia como um dia sem reclamação.
   if (input.incomplete) {
-    fields.push("*Atenção:* a leitura desta semana ficou incompleta, e pode faltar reclamação aqui");
+    fields.push("*Atenção:* a leitura das conversas ficou incompleta, e pode faltar reclamação aqui");
   }
-  if (input.link) fields.push(`*Relatório completo:* ${input.link}`);
-  return fields.join("\n\n");
-}
-
-export function buildHeavyAlert(item: ComplaintDto, link: string | null): string {
-  const fields = [
-    `*Reclamação pesada: ${COMPLAINT_AREA_LABELS[item.area]}*`,
-    `*Empresa:* ${whatsappSafe(item.companyName, 80)}`,
-  ];
-  if (item.complainantName) fields.push(`*Quem reclamou:* ${whatsappSafe(item.complainantName, 60)}`);
-  fields.push(
-    `*Motivo:* ${whatsappSafe(item.reason, 200)}`,
-    `*Trecho do cliente:* "${whatsappSafe(item.excerpt, 300)}"`,
-    `*Atendido por:* ${item.handledByName ? whatsappSafe(item.handledByName, 60) : "ninguém respondeu até a leitura"}`,
-    `*Situação:* ${situation(item)}`,
-  );
-  if (link) fields.push(`*Abrir no AZVCHAT:* ${link}`);
   return fields.join("\n\n");
 }

@@ -251,8 +251,8 @@ async function main(): Promise<void> {
   );
   mediaRetention.start();
 
-  // Agente revisor: lê as conversas de madrugada e manda o relatório de
-  // reclamações. Nasce desligado (ver services/complaints/worker.ts).
+  // Agente revisor: lê as conversas do dia e manda o relatório de reclamações
+  // de segunda a sexta. Nasce desligado (ver services/complaints/worker.ts).
   const complaintWorker = new ComplaintWorker({
     prisma,
     provider,
@@ -261,7 +261,6 @@ async function main(): Promise<void> {
     storage,
     audit,
     aiCipher,
-    webOrigin: config.corsOrigins[0] ?? null,
   });
   complaintWorker.start();
 
