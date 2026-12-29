@@ -643,7 +643,10 @@ export const aiApi = {
         `/ai/agents/${id}/conversation-candidates?${new URLSearchParams({ search, type }).toString()}`,
       )
       .then((data) => data.candidates),
-  saveAgentConversations: (id: string, input: { onlySelectedConversations: boolean; conversationIds: string[] }) =>
+  saveAgentConversations: (
+    id: string,
+    input: { onlySelectedConversations: boolean; conversationIds: string[]; anyHourConversationIds: string[] },
+  ) =>
     api.put<AiAgentConversationsDto & { stoppedSessions: number }>(`/ai/agents/${id}/conversations`, input),
   testAgent: (id: string, input: AiTestRequestDto) =>
     api.post<{ result: AiTestResultDto }>(`/ai/agents/${id}/test`, input).then((data) => data.result),

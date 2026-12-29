@@ -87,6 +87,35 @@ export function nextBusinessMoment(
   return null;
 }
 
+/**
+ * A janela de expediente (abertura e fechamento) em que `moment` está, ou a
+ * próxima, se ele cair fora. Mesma varredura de `nextBusinessMoment`, com o
+ * fechamento junto: o retorno do mesmo dia da IA precisa saber QUANDO o dia
+ * útil acaba, e não só se está aberto. Semana inteira desligada: `null`.
+ */
+export function businessWindowFrom(
+  moment: Date,
+  settings: BusinessCalendar,
+): { opens: Date; closes: Date } | null {
+  const days = usableDays(settings.businessHours);
+  if (days.size === 0) return null;
+  const isHoliday = holidayMatcher(settings.holidays);
+  const timeZone = safeTimeZone(settings.timezone);
+  let cursor: CivilDate = civilDateIn(timeZone, moment);
+  for (let scanned = 0; scanned < MAX_DAYS_SCANNED; scanned += 1) {
+    const config = isHoliday(cursor) ? undefined : days.get(weekdayOf(cursor));
+    if (config) {
+      const start = minutesOfDay(config.startTime);
+      const end = minutesOfDay(config.endTime);
+      const opens = zonedTimeToUtc(timeZone, cursor, Math.floor(start / 60), start % 60);
+      const closes = zonedTimeToUtc(timeZone, cursor, Math.floor(end / 60), end % 60);
+      if (moment.getTime() < closes.getTime()) return { opens, closes };
+    }
+    cursor = addCivilDays(cursor, 1);
+  }
+  return null;
+}
+
 /** Está dentro do expediente agora? Atalho para quem só precisa do booleano. */
 export function isWithinBusinessHours(
   moment: Date,

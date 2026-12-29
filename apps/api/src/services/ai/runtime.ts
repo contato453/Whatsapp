@@ -2,6 +2,7 @@ import type { AiAgent, AiAgentVersion, AiAutomation, AiSession, Conversation, Pr
 import type { WhatsAppProvider } from "@azvchat/whatsapp";
 import {
   AI_ATTACHMENT_CONTEXT_LABELS,
+  AI_DEFAULT_SAME_DAY_RETURN_MESSAGE,
   AI_MESSAGE_ORIGIN,
   RealtimeEvents,
   agentAcceptsConversationType,
@@ -63,6 +64,7 @@ import { buildToolDefinitions } from "./tools.js";
 import { companyFactLines } from "./company-facts.js";
 import { ensureAttachmentInsights, resolveTranscriptionModel } from "./attachments.js";
 import { buildSupervisionNotice, conversationLink, sendSupervisionNotice } from "./supervision-notice.js";
+import { dueReturns } from "./same-day-return.js";
 
 /**
  * O MOTOR do atendimento por IA.
@@ -96,6 +98,9 @@ const MAX_OUTPUT_TOKENS = 700;
 const SWEEP_MS = 60_000;
 /** Turno pendente há mais que isto sem trava em memória = ficou do reinício. */
 const STALE_PENDING_MS = 45_000;
+
+/** "deferred" = turno adiado por estar fora do horário do agente (a varredura retoma). */
+type TurnOutcome = "done" | "deferred";
 
 interface TypingKeeper {
   started: boolean;
@@ -313,17 +318,22 @@ export class AiRuntime {
     });
     if (newest) this.pace.set(conversationId, newest.createdAt);
     let session: SessionRow | null = null;
+    let outcome: TurnOutcome | void = "done";
     try {
       session = await this.loadActive(conversationId);
       if (!session) {
         session = await this.tryStartSession(conversation);
         if (!session) return;
       }
-      await this.runTurn(session, conversation);
+      outcome = await this.runTurn(session, conversation);
     } finally {
       this.pace.delete(conversationId);
       this.stopTyping(conversation);
     }
+    // Turno adiado por estar fora do horário do agente: a mensagem fica sem
+    // processar DE PROPÓSITO, e quem a retoma é a varredura, na abertura do
+    // expediente. Reenfileirar aqui seria um laço até lá.
+    if (outcome === "deferred") return;
     // Chegou mensagem enquanto o turno rodava? O próximo turno já vê o que
     // ficou depois de `lastProcessedMessageId`.
     const pending = session ? await this.hasUnprocessedInbound(session) : false;
@@ -449,7 +459,7 @@ export class AiRuntime {
     }
     if (!match || !config) return null;
 
-    if (!(await this.isAgentScheduledNow(config, conversation.organizationId))) {
+    if (!(await this.isAgentScheduledNow(config, conversation.organizationId, { agentId: match.agent.id, conversationId: conversation.id }))) {
       this.deps.logger.info({ event: "ai_session_outside_schedule", conversationId: conversation.id, automationId: match.id });
       return null;
     }
@@ -538,7 +548,9 @@ export class AiRuntime {
       this.deps.logger.info({ event: "ai_session_not_selected", conversationId: conversation.id, agentId: agent.id });
       return null;
     }
-    if (!(await this.isAgentScheduledNow(config, conversation.organizationId))) return null;
+    if (!(await this.isAgentScheduledNow(config, conversation.organizationId, { agentId: agent.id, conversationId: conversation.id }))) {
+      return null;
+    }
     if (!(await this.canRestart(conversation))) return null;
 
     const settings = await loadAiSettings(prisma, conversation.organizationId);
@@ -674,8 +686,21 @@ export class AiRuntime {
    * decide é o AGENTE, não quem o chamou. `"always"` (padrão de todo agente
    * hoje) nunca gasta a consulta ao expediente.
    */
-  private async isAgentScheduledNow(config: AiAgentConfig, organizationId: string): Promise<boolean> {
+  private async isAgentScheduledNow(
+    config: AiAgentConfig,
+    organizationId: string,
+    target?: { agentId: string; conversationId: string },
+  ): Promise<boolean> {
     if (config.advanced.scheduleMode === "always") return true;
+    // Conversa marcada "a qualquer hora" na lista do agente (o grupo de teste
+    // do Lincoln, 28/12/2026) passa por cima do horário.
+    if (target) {
+      const exempt = await this.deps.prisma.aiAgentConversation.findFirst({
+        where: { agentId: target.agentId, conversationId: target.conversationId, anyHour: true },
+        select: { conversationId: true },
+      });
+      if (exempt) return true;
+    }
     const settings = await loadAttendanceSettings(this.deps.prisma, organizationId);
     const withinHours = isWithinBusinessHours(settings, new Date());
     return config.advanced.scheduleMode === "business_hours" ? withinHours : !withinHours;
@@ -879,13 +904,10 @@ export class AiRuntime {
   // O turno
   // -------------------------------------------------------------------------
 
-  private async runTurn(session: SessionRow, conversation: Conversation): Promise<void> {
+  private async runTurn(session: SessionRow, conversation: Conversation): Promise<TurnOutcome | void> {
     const { prisma, logger } = this.deps;
     const organizationId = conversation.organizationId;
     const config = parseStoredAgentConfig(session.agentVersion?.config ?? session.agent.config);
-    // O "digitando..." começa já: ler o anexo e o modelo pensar também são
-    // tempo em que o cliente está esperando a resposta.
-    this.ensureTyping(conversation, config);
 
     // Agente desligado no meio do atendimento: encerra com aviso, sem deixar
     // o cliente falando com ninguém.
@@ -909,6 +931,24 @@ export class AiRuntime {
       await this.finishWithFallback(session, conversation, config, "conversation_not_selected", null);
       return;
     }
+    // FORA DO HORÁRIO DO AGENTE, A SESSÃO ABERTA TAMBÉM ESPERA. Antes, o
+    // horário só barrava o INÍCIO do atendimento: no grupo do cliente a sessão
+    // fica aberta dias, e o agente "só no expediente" respondia às 22h. A
+    // configuração ATUAL decide (é interruptor, como o status). A mensagem
+    // fica sem processar, sem resposta ao cliente, e a varredura a retoma na
+    // abertura do próximo expediente.
+    if (
+      !(await this.isAgentScheduledNow(parseStoredAgentConfig(session.agent.config), organizationId, {
+        agentId: session.agentId,
+        conversationId: conversation.id,
+      }))
+    ) {
+      logger.info({ event: "ai_turn_deferred_outside_schedule", sessionId: session.id, conversationId: conversation.id });
+      return "deferred";
+    }
+    // O "digitando..." começa já: ler o anexo e o modelo pensar também são
+    // tempo em que o cliente está esperando a resposta.
+    this.ensureTyping(conversation, config);
 
     const settings = await loadAiSettings(prisma, organizationId);
     const budget = await loadBudgetState(prisma, organizationId, settings);
@@ -2227,6 +2267,16 @@ export class AiRuntime {
         ? await prisma.aiAutomation.findMany({ where: { id: { in: automationIds }, active: true }, select: { id: true } })
         : [];
       const ligadas = new Set(liveAutomations.map((row) => row.id));
+      // Expediente lido uma vez por organização na varredura inteira.
+      const calendars = new Map<string, Awaited<ReturnType<typeof loadAttendanceSettings>>>();
+      const calendarOf = async (organizationId: string) => {
+        let calendar = calendars.get(organizationId);
+        if (!calendar) {
+          calendar = await loadAttendanceSettings(prisma, organizationId);
+          calendars.set(organizationId, calendar);
+        }
+        return calendar;
+      };
       for (const session of active) {
         if (this.chains.has(session.conversationId) || this.timers.has(session.conversationId)) continue;
         const conversation = await prisma.conversation.findUnique({ where: { id: session.conversationId } });
@@ -2278,6 +2328,31 @@ export class AiRuntime {
             continue;
           }
         }
+        // Retorno do mesmo dia: assunto passado à equipe, sem ninguém da equipe
+        // ter entrado na conversa até o prazo (a entrada dela encerra a sessão).
+        const currentConfig = parseStoredAgentConfig(session.agent.config);
+        if (currentConfig.handoff.sameDayReturn) {
+          const due = dueReturns(
+            readSessionState(session.state).pendingReturns ?? [],
+            new Date(),
+            await calendarOf(conversation.organizationId),
+            currentConfig.handoff.sameDayReturnMinutesBeforeClose,
+          );
+          if (due.length) {
+            await this.enqueue(conversation.id, () => this.sendSameDayReturns(session.id, conversation.id));
+            continue;
+          }
+        }
+        // Fora do horário do agente, a mensagem pendente espera a abertura do
+        // expediente: retomar aqui só faria o turno se adiar de novo.
+        if (
+          !(await this.isAgentScheduledNow(currentConfig, conversation.organizationId, {
+            agentId: session.agentId,
+            conversationId: conversation.id,
+          }))
+        ) {
+          continue;
+        }
         // Mensagem recebida sem resposta há mais que o prazo?
         const last = session.lastProcessedMessageId
           ? await prisma.message.findUnique({ where: { id: session.lastProcessedMessageId }, select: { timestamp: true } })
@@ -2300,6 +2375,87 @@ export class AiRuntime {
     } catch (err) {
       logger.error({ event: "ai_sweep_failed", error: String(err) });
     }
+  }
+
+  /**
+   * Volta ao cliente pelos assuntos passados à equipe que ninguém respondeu
+   * até o prazo do dia (`same-day-return.ts`), e avisa o grupo da supervisão.
+   * Relê tudo antes de mandar: a equipe pode ter entrado na conversa (sessão
+   * encerrada) ou o retorno já ter saído. Uma mensagem só ao cliente, mesmo
+   * com mais de um assunto vencido; cada assunto é marcado e nunca volta.
+   */
+  private async sendSameDayReturns(sessionId: string, conversationId: string): Promise<void> {
+    const { prisma, logger } = this.deps;
+    const session = await prisma.aiSession.findUnique({ where: { id: sessionId }, include: { agent: true, agentVersion: true } });
+    if (!session || session.status !== "active") return;
+    const conversation = await prisma.conversation.findUnique({ where: { id: conversationId } });
+    if (!conversation || conversation.archivedAt || conversation.status === "resolved") return;
+    const config = parseStoredAgentConfig(session.agent.config);
+    if (!config.handoff.sameDayReturn) return;
+    const state = readSessionState(session.state);
+    const pending = state.pendingReturns ?? [];
+    const calendar = await loadAttendanceSettings(prisma, conversation.organizationId);
+    const now = new Date();
+    const due = dueReturns(pending, now, calendar, config.handoff.sameDayReturnMinutesBeforeClose);
+    if (!due.length) return;
+
+    const credentials = await resolveCredentials(prisma, this.deps.cipher, logger, conversation.organizationId);
+    if (!credentials) {
+      logger.warn({ event: "ai_same_day_return_no_provider", sessionId });
+      return;
+    }
+    // Marca ANTES de mandar: uma falha no meio não pode fazer o cliente
+    // receber o mesmo "ainda estou verificando" a cada minuto da varredura.
+    const dueAt = new Set(due.map((item) => item.at));
+    state.pendingReturns = pending.map((item) => (dueAt.has(item.at) && !item.returnedAt ? { ...item, returnedAt: now.toISOString() } : item));
+    await prisma.aiSession.update({ where: { id: sessionId }, data: { state: state as unknown as Prisma.InputJsonValue } });
+
+    const text = config.handoff.sameDayReturnMessage.trim() || AI_DEFAULT_SAME_DAY_RETURN_MESSAGE;
+    try {
+      await this.sendAiText(session, conversation, text, credentials, config, currentAiModel(config.advanced.model ?? session.agent.model ?? credentials.defaultModel));
+    } catch (err) {
+      logger.warn({ event: "ai_same_day_return_send_failed", sessionId, error: String(err) });
+      return;
+    }
+    // A sessão pode ter sido encerrada durante a espera de resposta (equipe entrou):
+    // aí a mensagem não saiu, e a supervisão não precisa do aviso.
+    const after = await prisma.aiSession.findUnique({ where: { id: sessionId }, select: { status: true } });
+    if (after?.status !== "active") return;
+
+    const clock = new Intl.DateTimeFormat("pt-BR", { timeZone: calendar.timezone, hour: "2-digit", minute: "2-digit" });
+    const subjects = due.map((item) => `${item.subject || "assunto sem descrição"} (passado às ${clock.format(new Date(item.at))})`);
+    await prisma.internalNote.create({
+      data: {
+        organizationId: conversation.organizationId,
+        conversationId: conversation.id,
+        userId: null,
+        content: `[${session.agent.name}] RETORNO AO CLIENTE: ninguém da equipe respondeu ${due.length > 1 ? "estes assuntos" : "este assunto"} até o fim do dia, e avisei o cliente que ainda estou verificando.\n${subjects.join("\n")}`,
+      },
+    });
+    const supervision = await this.supervisionContext(conversation, config);
+    if (supervision) {
+      await sendSupervisionNotice(
+        { prisma, io: this.deps.io, logger, provider: this.deps.provider },
+        {
+          organizationId: conversation.organizationId,
+          targetConversationId: supervision.targetConversationId,
+          agentId: session.agentId,
+          agentName: session.agent.name,
+          text: buildSupervisionNotice({
+            kind: "pending_return",
+            agentName: session.agent.name,
+            conversationTitle: supervision.conversationTitle,
+            instanceName: supervision.instanceName,
+            requester: due.map((item) => item.requester).filter(Boolean).join(", ") || null,
+            request: subjects.join("; "),
+            details: "Ninguém da equipe respondeu na conversa até agora. Avisei o cliente que ainda estou verificando e que trago o retorno por aqui.",
+            link: supervision.link,
+          }),
+        },
+      );
+    }
+    logger.info({ event: "ai_same_day_return_sent", sessionId, conversationId, subjects: due.length });
+    await emitAiSession(this.deps, conversation.organizationId, conversation.id);
   }
 
   // -------------------------------------------------------------------------

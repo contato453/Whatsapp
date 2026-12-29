@@ -82,6 +82,13 @@ export const aiAgentConfigSchema: z.ZodType<AiAgentConfig> = z.object({
     notifyConversationId: z.string().uuid().nullable(),
     transferMessage: z.string().max(1000),
     fallbackMessage: z.string().max(1000),
+    sameDayReturn: z.boolean(),
+    sameDayReturnMinutesBeforeClose: z
+      .number()
+      .int()
+      .min(AI_CONFIG_LIMITS.sameDayReturnMinutesBeforeClose.min)
+      .max(AI_CONFIG_LIMITS.sameDayReturnMinutesBeforeClose.max),
+    sameDayReturnMessage: z.string().max(1000),
   }),
   communication: z.object({
     tone: z.enum(AI_TONES),

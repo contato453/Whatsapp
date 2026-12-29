@@ -289,6 +289,53 @@ export function AgentForm({
             <Textarea rows={2} maxLength={1000} value={config.handoff.fallbackMessage} onChange={(event) => patchSection("handoff", { fallbackMessage: event.target.value })} />
           </Field>
         </div>
+        <label className="flex items-start gap-2 text-sm text-slate-700">
+          <input
+            type="checkbox"
+            className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-600"
+            checked={config.handoff.sameDayReturn}
+            onChange={(event) => patchSection("handoff", { sameDayReturn: event.target.checked })}
+          />
+          <span>
+            Voltar ao cliente no mesmo dia se ninguém da equipe responder
+            <span className="block text-xs text-slate-400">
+              Vale para o assunto que a IA passa à equipe e segue atendendo os outros. Se ninguém da equipe escrever na
+              conversa até o horário abaixo, a IA manda a mensagem ao cliente e avisa o grupo da supervisão, uma vez por
+              assunto. Assunto passado nos últimos 30 minutos antes desse horário fica para a primeira hora do próximo dia
+              útil. A equipe entrando na conversa encerra a IA, e aí o retorno é dela.
+            </span>
+          </span>
+        </label>
+        {config.handoff.sameDayReturn && (
+          <div className="grid gap-4 md:grid-cols-2">
+            <Field
+              label={`Minutos antes do fim do expediente (${AI_CONFIG_LIMITS.sameDayReturnMinutesBeforeClose.min}–${AI_CONFIG_LIMITS.sameDayReturnMinutesBeforeClose.max})`}
+            >
+              <Input
+                type="number"
+                min={AI_CONFIG_LIMITS.sameDayReturnMinutesBeforeClose.min}
+                max={AI_CONFIG_LIMITS.sameDayReturnMinutesBeforeClose.max}
+                value={config.handoff.sameDayReturnMinutesBeforeClose}
+                onChange={(event) =>
+                  patchSection("handoff", {
+                    sameDayReturnMinutesBeforeClose:
+                      event.target.value === ""
+                        ? AI_CONFIG_LIMITS.sameDayReturnMinutesBeforeClose.default
+                        : Number(event.target.value),
+                  })
+                }
+              />
+            </Field>
+            <Field label="Mensagem ao cliente">
+              <Textarea
+                rows={2}
+                maxLength={1000}
+                value={config.handoff.sameDayReturnMessage}
+                onChange={(event) => patchSection("handoff", { sameDayReturnMessage: event.target.value })}
+              />
+            </Field>
+          </div>
+        )}
         <Notice tone="info">
           Antes de transferir, o sistema sempre: gera o resumo (cliente, assunto, necessidade, dados coletados, motivo)
           como nota interna, registra o motivo no histórico e mantém a conversa inteira. O atendente continua sem perguntar
@@ -592,7 +639,7 @@ function AdvancedSection({
             atendimento pode ter um tempo próprio. Sem mensagem do cliente para medir (aviso de encerramento), vale como
             espera antes de enviar.
           </p>
-          <Field label="Quando este agente pode iniciar atendimento">
+          <Field label="Quando este agente atende">
             <Select
               value={config.advanced.scheduleMode}
               onChange={(event) => onPatch({ scheduleMode: event.target.value as AiAgentConfig["advanced"]["scheduleMode"] })}
@@ -605,6 +652,13 @@ function AdvancedSection({
             </Select>
           </Field>
           <p className="text-xs text-slate-400">{SCHEDULE_MODE_HINTS[config.advanced.scheduleMode]}</p>
+          {config.advanced.scheduleMode !== "always" && (
+            <p className="text-xs text-slate-400">
+              Vale também para a conversa que o agente já está atendendo: a mensagem que chega fora do horário fica sem
+              resposta da IA e é respondida na abertura do próximo horário. Conversa marcada &quot;A qualquer hora&quot; em
+              Conversas do piloto não tem limite.
+            </p>
+          )}
           <Field label="Instruções adicionais para a IA (complemento; não substitui os campos acima)">
             <Textarea rows={5} maxLength={8000} value={config.advanced.additionalInstructions} onChange={(event) => onPatch({ additionalInstructions: event.target.value })} />
           </Field>

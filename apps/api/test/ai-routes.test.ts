@@ -249,6 +249,32 @@ describe("rotas de IA", () => {
     expect(body.hiddenCount).toBe(1);
     expect(db.rows("aiAgentConversation").map((row) => row.conversationId).sort()).toEqual([VISIBLE, HIDDEN].sort());
 
+    // "A qualquer hora": marca na conversa dele; tela antiga sem o campo não apaga.
+    const marked = await app.inject({
+      method: "PUT",
+      url: `/ai/agents/${agentId}/conversations`,
+      headers: { authorization: `Bearer ${token(SUPERVISOR)}` },
+      payload: { onlySelectedConversations: true, conversationIds: [VISIBLE], anyHourConversationIds: [VISIBLE, HIDDEN] },
+    });
+    expect(marked.statusCode, marked.body).toBe(200);
+    expect((marked.json() as { conversations: Array<{ anyHour: boolean }> }).conversations[0]?.anyHour).toBe(true);
+    // A conversa que ele não enxerga não ganha a marca.
+    expect(db.rows("aiAgentConversation").find((row) => row.conversationId === HIDDEN)?.anyHour).not.toBe(true);
+    const oldTab = await app.inject({
+      method: "PUT",
+      url: `/ai/agents/${agentId}/conversations`,
+      headers: { authorization: `Bearer ${token(SUPERVISOR)}` },
+      payload: { onlySelectedConversations: true, conversationIds: [VISIBLE] },
+    });
+    expect((oldTab.json() as { conversations: Array<{ anyHour: boolean }> }).conversations[0]?.anyHour).toBe(true);
+    const cleared = await app.inject({
+      method: "PUT",
+      url: `/ai/agents/${agentId}/conversations`,
+      headers: { authorization: `Bearer ${token(SUPERVISOR)}` },
+      payload: { onlySelectedConversations: true, conversationIds: [VISIBLE], anyHourConversationIds: [] },
+    });
+    expect((cleared.json() as { conversations: Array<{ anyHour: boolean }> }).conversations[0]?.anyHour).toBe(false);
+
     // A busca do supervisor não traz a conversa alheia nem a que já está na lista.
     const candidates = await app.inject({
       method: "GET",

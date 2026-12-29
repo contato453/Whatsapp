@@ -1008,6 +1008,18 @@ export interface AiAgentConfig {
     transferMessage: string;
     /** Mensagem ao cliente quando a IA para por erro, limite ou orçamento. */
     fallbackMessage: string;
+    /**
+     * RETORNO NO MESMO DIA (pedido do Lincoln, 28/12/2026): o assunto que a IA
+     * passou à equipe (passar só o assunto, ou passar a solicitação) e que
+     * ninguém da equipe respondeu até `sameDayReturnMinutesBeforeClose`
+     * minutos antes do fim do expediente faz a IA voltar ao cliente com
+     * `sameDayReturnMessage` e avisar o grupo da supervisão. Uma vez por
+     * assunto. A equipe entrando na conversa encerra a IA e leva junto os
+     * retornos pendentes: aí quem responde é ela.
+     */
+    sameDayReturn: boolean;
+    sameDayReturnMinutesBeforeClose: number;
+    sameDayReturnMessage: string;
   };
   communication: {
     tone: AiTone;
@@ -1116,12 +1128,21 @@ export const AI_CONFIG_LIMITS = {
   // está digitando — e o debounce de entrada (2,5s) já é uma espera à parte.
   responseDelaySeconds: { min: 0, max: 60, default: 0 },
   typingAfterSeconds: { min: 0, max: 30, default: 5 },
+  // Até 4 horas antes do fim do expediente; 0 é "no fechamento", que costuma
+  // ser tarde demais para o cliente ler antes de ir embora.
+  sameDayReturnMinutesBeforeClose: { min: 0, max: 240, default: 30 },
 } as const;
 
 export const AI_DEFAULT_TRANSFER_MESSAGE =
   "Vou encaminhar você para um de nossos atendentes, que continua daqui. Só um instante.";
 export const AI_DEFAULT_FALLBACK_MESSAGE =
   "Neste momento vou encaminhar você para um de nossos atendentes. Em breve alguém continua o atendimento.";
+/**
+ * O retorno do mesmo dia: em primeira pessoa, sem falar da equipe como
+ * terceiros e sem prometer prazo (regras do Lincoln de 21/12/2026).
+ */
+export const AI_DEFAULT_SAME_DAY_RETURN_MESSAGE =
+  "Ainda estou verificando o que você me pediu e trago o retorno por aqui assim que tiver.";
 
 function recordOf<K extends string>(keys: readonly K[], value: (key: K) => boolean): Record<K, boolean> {
   return Object.fromEntries(keys.map((key) => [key, value(key)])) as Record<K, boolean>;
@@ -1153,6 +1174,11 @@ export function defaultAiAgentConfig(): AiAgentConfig {
       notifyConversationId: null,
       transferMessage: AI_DEFAULT_TRANSFER_MESSAGE,
       fallbackMessage: AI_DEFAULT_FALLBACK_MESSAGE,
+      // Desligado de fábrica: um agente que já existe não passa a mandar
+      // mensagem nova ao cliente só porque o sistema foi atualizado.
+      sameDayReturn: false,
+      sameDayReturnMinutesBeforeClose: AI_CONFIG_LIMITS.sameDayReturnMinutesBeforeClose.default,
+      sameDayReturnMessage: AI_DEFAULT_SAME_DAY_RETURN_MESSAGE,
     },
     communication: {
       tone: "professional",
@@ -1661,6 +1687,12 @@ export interface AiAgentConversationDto {
   departmentName: string | null;
   addedAt: string;
   addedBy: { id: string; name: string } | null;
+  /**
+   * O agente atende esta conversa A QUALQUER HORA, mesmo com o horário dele
+   * limitado ao expediente (o grupo de teste do Lincoln, 28/12/2026). Vale
+   * com a restrição do piloto ligada ou não.
+   */
+  anyHour: boolean;
 }
 
 export interface AiAgentConversationsDto {
