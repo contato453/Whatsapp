@@ -1,6 +1,11 @@
 "use client";
 
-import { USER_ROLES, USER_ROLE_LABELS, maskBrazilNationalPhone } from "@azvchat/shared";
+import {
+  LONG_SESSION_DAYS,
+  USER_ROLES,
+  USER_ROLE_LABELS,
+  maskBrazilNationalPhone,
+} from "@azvchat/shared";
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Building2, Save, Smartphone, UserRound } from "lucide-react";
@@ -27,6 +32,7 @@ interface UserForm {
   signMessages: boolean;
   /** Só o nacional, com máscara: o 55 fica fora do campo. */
   whatsappPhone: string;
+  longSession: boolean;
   instanceIds: string[];
   departmentIds: string[];
 }
@@ -39,6 +45,7 @@ const EMPTY_FORM: UserForm = {
   status: "active",
   signMessages: false,
   whatsappPhone: "",
+  longSession: false,
   instanceIds: [],
   departmentIds: [],
 };
@@ -52,6 +59,7 @@ function formFromUser(user: UserWithAccessDto): UserForm {
     status: user.status,
     signMessages: user.signMessages,
     whatsappPhone: user.whatsappPhone ? maskBrazilNationalPhone(user.whatsappPhone.replace(/^55/, "")) : "",
+    longSession: user.longSession,
     instanceIds: user.whatsappInstanceIds,
     departmentIds: user.departmentIds,
   };
@@ -143,6 +151,7 @@ export function UserFormPage({ userId }: { userId?: string }) {
           ...(editingSelf ? {} : { role: form.role, status: form.status }),
           signMessages: form.signMessages,
           whatsappPhone: phoneForApi(form.whatsappPhone),
+          longSession: form.longSession,
           whatsappInstanceIds: selectedInstanceIds(),
           departmentIds: selectedDepartmentIds(),
         });
@@ -154,6 +163,7 @@ export function UserFormPage({ userId }: { userId?: string }) {
           role: form.role,
           signMessages: form.signMessages,
           whatsappPhone: phoneForApi(form.whatsappPhone),
+          longSession: form.longSession,
           whatsappInstanceIds: selectedInstanceIds(),
           departmentIds: selectedDepartmentIds(),
         });
@@ -281,6 +291,22 @@ export function UserFormPage({ userId }: { userId?: string }) {
               entende que alguém da equipe assumiu e para de responder naquela conversa.
             </span>
           </Field>
+
+          <label className="flex items-start gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-600"
+              checked={form.longSession}
+              onChange={(event) => setForm({ ...form, longSession: event.target.checked })}
+            />
+            <span>
+              Manter conectado por {LONG_SESSION_DAYS} dias
+              <span className="mt-0.5 block text-xs text-slate-400">
+                Só para o usuário do assistente. Vale a partir do próximo login dele. Desmarcar,
+                redefinir a senha aqui ou desativar o usuário encerra o acesso na hora.
+              </span>
+            </span>
+          </label>
         </Card>
 
         <Card className="space-y-4 p-5">

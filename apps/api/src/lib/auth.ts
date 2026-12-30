@@ -4,6 +4,7 @@ import { hasRole, SESSION_CLOSED_MESSAGE, type UserRole } from "@azvchat/shared"
 import { normalizeLoginHours } from "./attendance-settings.js";
 import { ForbiddenError, UnauthorizedError } from "./errors.js";
 import { checkLoginSchedule } from "./login-schedule.js";
+import { isLongSessionValid } from "./session-token.js";
 
 /** Payload do JWT — nunca incluir dados sensíveis aqui. */
 export interface AuthTokenPayload {
@@ -12,6 +13,10 @@ export interface AuthTokenPayload {
   role: UserRole;
   name: string;
   email: string;
+  /** Token de sessão longa: só vale enquanto o banco confirmar a marcação. */
+  long?: boolean;
+  /** Emissão, em segundos. Quem preenche é o próprio JWT. */
+  iat?: number;
 }
 
 declare module "@fastify/jwt" {
@@ -63,6 +68,7 @@ export function createSessionVerifier(prisma: PrismaClient): SessionVerifier {
         name: true,
         email: true,
         status: true,
+        longSessionSince: true,
         organization: {
           select: {
             attendanceSettings: {
@@ -79,6 +85,11 @@ export function createSessionVerifier(prisma: PrismaClient): SessionVerifier {
       },
     });
     if (!user || user.status !== "active") throw new UnauthorizedError();
+    // Sessão longa cortada (caixa desmarcada ou senha redefinida pelo
+    // administrador): o token de 30 dias para de valer aqui, na hora.
+    if (payload.long && !isLongSessionValid(user.longSessionSince, payload.iat)) {
+      throw new UnauthorizedError();
+    }
 
     // Organização sem configuração nenhuma não tranca ninguém: a restrição
     // nasce desligada, e ausência de linha é exatamente esse estado.

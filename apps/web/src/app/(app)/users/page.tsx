@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Pencil, Plus, Users as UsersIcon } from "lucide-react";
-import { USER_ROLE_COLORS, USER_ROLE_LABELS } from "@azvchat/shared";
+import { LONG_SESSION_DAYS, USER_ROLE_COLORS, USER_ROLE_LABELS } from "@azvchat/shared";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { formatDateTime } from "@/lib/utils";
@@ -236,6 +236,14 @@ export default function UsersPage() {
                       title="Mensagens saem assinadas com o nome"
                     >
                       assina
+                    </Badge>
+                  )}
+                  {user.longSession && (
+                    <Badge
+                      className="bg-amber-100 text-amber-800"
+                      title={`O login deste usuário dura ${LONG_SESSION_DAYS} dias`}
+                    >
+                      login de {LONG_SESSION_DAYS} dias
                     </Badge>
                   )}
                   <Badge color={USER_ROLE_COLORS[user.role]}>{USER_ROLE_LABELS[user.role]}</Badge>

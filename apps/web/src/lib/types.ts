@@ -79,6 +79,8 @@ export interface UserDto extends UserDirectoryDto {
   signMessages: boolean;
   /** WhatsApp pessoal ("55" + DDD + número): a IA reconhece a equipe que responde pelo celular */
   whatsappPhone: string | null;
+  /** Login que dura dias em vez de horas, marcado pelo administrador */
+  longSession: boolean;
   /** Som do aviso de mensagem recebida — "none" desliga */
   notificationSound: NotificationSound;
   /** Volume do aviso de mensagem recebida */

@@ -115,6 +115,17 @@ snake_case e id `uuid`.
   único na organização). Existe só para a IA reconhecer a equipe que responde pelo
   próprio celular (ver "Equipe pelo celular" na seção 20). Sai em `serializeUser`
   (dono e admin), nunca em `serializeUserDirectory`; a auditoria registra só que mudou.
+- `User.longSessionSince` — **sessão longa**: com a data preenchida, o login daquela pessoa
+  dura `LONG_SESSION_DAYS` (30, em `@azvchat/shared`) em vez de `JWT_EXPIRES_IN`. Existe para
+  o usuário próprio do assistente, que trabalha pelo navegador e não digita senha. Só o
+  administrador marca (cadastro do usuário, `longSession` no `POST|PATCH /users`), e a
+  auditoria registra. Regras: (1) os dois pontos que emitem token usam `signSessionToken`
+  (`apps/api/src/lib/session-token.ts`), nunca `jwt.sign` na rota; (2) o token longo leva a
+  marca `long`, e o `createSessionVerifier` o recusa quando a data sumiu ou é posterior à
+  emissão, então desmarcar ou redefinir a senha pelo cadastro corta na hora, e desativar
+  corta como sempre; (3) é DATA e não sim/não para que marcar de novo não ressuscite token
+  antigo; (4) a troca da PRÓPRIA senha não corta, como em qualquer sessão; (5) o horário de
+  login continua valendo para quem é `agent`. Migration `20261230170000_user_long_session`.
 - `UserWhatsAppInstance` (N:N) — **quais números o usuário enxerga**.
 - `UserDepartment` (N:N) — **em quais departamentos o usuário atua**.
 - `Department` — `name` único na org, `color`, `defaultAssigneeId` (responsável padrão),
