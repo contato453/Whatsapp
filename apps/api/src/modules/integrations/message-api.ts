@@ -1,28 +1,20 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { RealtimeEvents, normalizeBrazilPhone } from "@azvchat/shared";
 import type { IntegrationToken } from "@azvchat/database";
 import { requireRole } from "../../lib/auth.js";
-import { AppError, NotFoundError, UnauthorizedError } from "../../lib/errors.js";
-import {
-  generateIntegrationToken,
-  hashIntegrationToken,
-} from "../../lib/integration-token.js";
+import { AppError, NotFoundError } from "../../lib/errors.js";
+import { generateIntegrationToken } from "../../lib/integration-token.js";
 import { openIntegrationOpportunity, type IntegrationCrmResult } from "../../lib/integration-crm.js";
 import { serializeConversation, serializeMessage } from "../../lib/serialize.js";
 import { conversationAudience } from "../../realtime/socket.js";
 import { buildPreview } from "../../services/message-ingest.js";
 import type { AppDeps } from "../../types.js";
 import { serializeIntegrationToken } from "./serialize.js";
+import { authenticateIntegrationToken, integrationTokenRateLimit } from "./integration-token-auth.js";
+import { registerGroupDocumentRoute } from "./group-document.js";
 import { registerReadApiRoutes } from "./read-api.js";
 import { registerTranscriptionApiRoutes } from "./transcription-api.js";
-
-// Anexa o token autenticado à requisição, para o handler não repetir a busca.
-declare module "fastify" {
-  interface FastifyRequest {
-    integrationToken?: IntegrationToken;
-  }
-}
 
 /** Texto máximo de uma mensagem de integração — o WhatsApp aceita bem mais,
  * mas confirmação de agendamento não precisa, e um teto evita abuso. */
@@ -30,30 +22,6 @@ const MESSAGE_MAX_LENGTH = 4096;
 
 /** Janela da idempotência: a mesma chave dentro deste prazo não reenvia. */
 const IDEMPOTENCY_WINDOW_MS = 24 * 60 * 60 * 1000;
-
-/**
- * Autenticação por token de MÁQUINA — o primeiro caminho do sistema que não é
- * JWT de sessão de navegador (o `financeiro-lembrete` usa bearer ESTÁTICO do
- * `.env`; aqui o token vem do banco, por-tenant, conferido por hash). Não
- * passa por `verifySession`, `authenticate` nem `requireRole`: não há usuário.
- *
- * Sem token, token inexistente E token revogado respondem TODOS 401 — não
- * revelamos qual dos três, e revogado (`active = false`) é 401 de propósito (a
- * integração "some"), diferente do 403 de instância errada, em que o token é
- * válido mas não manda por aquele número.
- */
-export function authenticateIntegrationToken(deps: AppDeps) {
-  return async (request: FastifyRequest): Promise<void> => {
-    const header = request.headers.authorization ?? "";
-    const provided = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
-    if (!provided) throw new UnauthorizedError();
-    const token = await deps.prisma.integrationToken.findFirst({
-      where: { tokenHash: hashIntegrationToken(provided) },
-    });
-    if (!token || !token.active) throw new UnauthorizedError();
-    request.integrationToken = token;
-  };
-}
 
 const sendBodySchema = z.object({
   // Sem `.min`: número vazio ou lixo é decidido pela normalização, que
@@ -140,24 +108,19 @@ export function registerIntegrationSendRoute(app: FastifyInstance, deps: AppDeps
     {
       preHandler: authenticateIntegrationToken(deps),
       config: {
-        // Limite POR TOKEN (não por IP): a chave é o hash do bearer. O valor
-        // vem da configuração, não espalhado no código. Em teste o plugin de
-        // rate-limit não está registrado, então este bloco é inerte lá.
-        rateLimit: {
-          max: deps.config.INTEGRATION_TOKEN_RATE_LIMIT_PER_MINUTE,
-          timeWindow: "1 minute",
-          keyGenerator: (request: FastifyRequest) => {
-            const header = request.headers.authorization ?? "";
-            const provided = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
-            return provided ? `itk:${hashIntegrationToken(provided)}` : (request.ip ?? "itk:anon");
-          },
-        },
+        rateLimit: integrationTokenRateLimit(deps),
       },
     },
     async (request, reply) => {
       const body = sendBodySchema.parse(request.body);
       // Garantido presente pelo preHandler.
       const token = request.integrationToken as IntegrationToken;
+
+      // Token preso a um grupo só manda PDF nele: aqui ele escreveria para
+      // qualquer telefone, que é justamente o que a amarração impede.
+      if (token.documentConversationId) {
+        throw new AppError("Este token só envia PDF no grupo dele.", 403, "token_so_de_grupo");
+      }
 
       // Amarração à instância: um token não envia por outra. Sem o campo, usa
       // a do token; com o campo divergente, recusa antes de qualquer envio.
@@ -398,6 +361,9 @@ const crmTargetFields = {
 const createTokenSchema = z.object({
   name: z.string().min(2).max(80),
   whatsappInstanceId: z.string().uuid(),
+  // Preenchido, o token só manda PDF neste grupo. Não muda depois: outro
+  // grupo é outro token.
+  documentConversationId: z.string().uuid().nullish(),
   ...crmTargetFields,
 });
 
@@ -411,6 +377,7 @@ const tokenInclude = {
   instance: { select: { name: true } },
   crmPipeline: { select: { name: true } },
   crmStage: { select: { name: true } },
+  documentConversation: { select: { title: true, customTitle: true } },
 } as const;
 
 /**
@@ -456,6 +423,30 @@ export function registerIntegrationTokenAdminRoutes(app: FastifyInstance, deps: 
     },
   );
 
+  /** Os grupos que podem receber PDF, para o seletor de criar token. */
+  app.get("/integration-tokens/groups", { preHandler: requireRole("admin") }, async (request) => {
+    const groups = await deps.prisma.conversation.findMany({
+      where: { organizationId: request.user.organizationId, type: "group", archivedAt: null },
+      orderBy: { lastMessageAt: { sort: "desc", nulls: "last" } },
+      take: 1000,
+      select: {
+        id: true,
+        title: true,
+        customTitle: true,
+        whatsappInstanceId: true,
+        instance: { select: { name: true } },
+      },
+    });
+    return {
+      groups: groups.map((group) => ({
+        id: group.id,
+        title: group.customTitle ?? group.title,
+        whatsappInstanceId: group.whatsappInstanceId,
+        instanceName: group.instance.name,
+      })),
+    };
+  });
+
   app.post(
     "/integration-tokens",
     { preHandler: requireRole("admin") },
@@ -472,6 +463,24 @@ export function registerIntegrationTokenAdminRoutes(app: FastifyInstance, deps: 
       const crmStageId = crmPipelineId ? (body.crmStageId ?? null) : null;
       await assertCrmTarget(deps, request.user.organizationId, crmPipelineId, body.crmStageId ?? null);
 
+      const documentConversationId = body.documentConversationId ?? null;
+      if (documentConversationId) {
+        if (crmPipelineId) {
+          throw new AppError("Token de grupo não abre card no CRM.", 422, "grupo_sem_crm");
+        }
+        // O número é o do grupo: o mesmo grupo pode existir em outro chip.
+        const group = await deps.prisma.conversation.findFirst({
+          where: {
+            id: documentConversationId,
+            organizationId: request.user.organizationId,
+            type: "group",
+            whatsappInstanceId: body.whatsappInstanceId,
+          },
+          select: { id: true },
+        });
+        if (!group) throw new NotFoundError("Grupo");
+      }
+
       const generated = generateIntegrationToken();
       const created = await deps.prisma.integrationToken.create({
         data: {
@@ -482,6 +491,7 @@ export function registerIntegrationTokenAdminRoutes(app: FastifyInstance, deps: 
           whatsappInstanceId: body.whatsappInstanceId,
           crmPipelineId,
           crmStageId,
+          documentConversationId,
           createdById: request.user.sub,
         },
         include: tokenInclude,
@@ -493,7 +503,13 @@ export function registerIntegrationTokenAdminRoutes(app: FastifyInstance, deps: 
         action: "integration_token.created",
         entityType: "IntegrationToken",
         entityId: created.id,
-        metadata: { instanceId: body.whatsappInstanceId, name: body.name, crmPipelineId, crmStageId },
+        metadata: {
+          instanceId: body.whatsappInstanceId,
+          name: body.name,
+          crmPipelineId,
+          crmStageId,
+          documentConversationId,
+        },
       });
 
       // O token em claro sai UMA vez, aqui. Não há rota que o devolva de novo.
@@ -532,6 +548,9 @@ export function registerIntegrationTokenAdminRoutes(app: FastifyInstance, deps: 
             : crmPipelineId === token.crmPipelineId
               ? token.crmStageId
               : null;
+        if (crmPipelineId && token.documentConversationId) {
+          throw new AppError("Token de grupo não abre card no CRM.", 422, "grupo_sem_crm");
+        }
         await assertCrmTarget(deps, request.user.organizationId, crmPipelineId, crmStageId);
         data.crmPipelineId = crmPipelineId;
         data.crmStageId = crmStageId;
@@ -593,9 +612,10 @@ export function registerIntegrationTokenAdminRoutes(app: FastifyInstance, deps: 
   );
 }
 
-/** Registra a rota de envio (token) e as de administração (admin). */
+/** Registra as rotas de envio (token) e as de administração (admin). */
 export function integrationMessageApiRoutes(app: FastifyInstance, deps: AppDeps): void {
   registerIntegrationSendRoute(app, deps);
+  registerGroupDocumentRoute(app, deps);
   registerIntegrationTokenAdminRoutes(app, deps);
   registerReadApiRoutes(app, deps);
   registerTranscriptionApiRoutes(app, deps);

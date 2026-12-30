@@ -25,6 +25,7 @@ import {
   type WhatsAppProviderEvents,
 } from "../provider.js";
 import { AstraCallsClient, AstraCallsHttpError } from "./client.js";
+import { NoProviderSessionError } from "../send-errors.js";
 import {
   chatActivityMs,
   chatIsIgnored,
@@ -422,7 +423,7 @@ export class AstraCallsProvider implements WhatsAppProvider {
 
   private async requireSid(instanceId: string): Promise<string> {
     const sid = this.getOrCreateState(instanceId).sid ?? (await this.mapping.getSid(instanceId));
-    if (!sid) throw new Error(`Instância ${instanceId} não tem sessão no AstraCalls.`);
+    if (!sid) throw new NoProviderSessionError(`Instância ${instanceId} não tem sessão no AstraCalls.`);
     return sid;
   }
 

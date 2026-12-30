@@ -101,6 +101,7 @@ import type {
   FollowUpTimeUnit,
   FollowUpTrigger,
   IntegrationTokenDto,
+  IntegrationTokenGroupDto,
   MessageDto,
   PinnedItemDto,
   QuickReplyDto,
@@ -503,11 +504,16 @@ export interface SendMessageInput {
 export const integrationTokensApi = {
   list: () =>
     api.get<{ tokens: IntegrationTokenDto[] }>("/integration-tokens").then((data) => data.tokens),
+  groups: () =>
+    api
+      .get<{ groups: IntegrationTokenGroupDto[] }>("/integration-tokens/groups")
+      .then((data) => data.groups),
   create: (input: {
     name: string;
     whatsappInstanceId: string;
     crmPipelineId?: string | null;
     crmStageId?: string | null;
+    documentConversationId?: string | null;
   }) => api.post<{ token: string; integrationToken: IntegrationTokenDto }>("/integration-tokens", input),
   // Nome e destino no CRM. O número não muda por aqui: trocar o chip de um
   // token em uso é gerar outro token.

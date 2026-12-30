@@ -49,6 +49,7 @@ model Organization {
   personProfiles       PersonProfile[]
   pinnedItems          PinnedItem[]
   integrationTokens    IntegrationToken[]
+  groupDocumentDeliveries GroupDocumentDelivery[]
   readApiKeys          ReadApiKey[]
   automationFlows      AutomationFlow[]
   automationExecutions AutomationExecution[]
@@ -572,6 +573,8 @@ model Conversation {
   qualityRunItems        QualityRunItem[]
   qualityEvaluations     QualityEvaluation[]
   complaints              Complaint[]
+  integrationTokens       IntegrationToken[]
+  groupDocumentDeliveries GroupDocumentDelivery[]
   complaintCsReports      ComplaintSettings[]             @relation("ComplaintCsReport")
   complaintFinanceReports ComplaintSettings[]             @relation("ComplaintFinanceReport")
   broadcastDeliveries   BroadcastDelivery[]
@@ -1454,6 +1457,10 @@ model IntegrationToken {
   /// Etapa de entrada; nula = a primeira do funil. Etapa removida cai na
   /// primeira em vez de perder o lead.
   crmStageId         String?
+  /// Preenchido, o token só manda PDF, e só neste grupo
+  /// (`POST /integrations/group-documents`). `Cascade`, e não `SetNull`: sem o
+  /// grupo, a coluna nula viraria um token que escreve para qualquer telefone.
+  documentConversationId String?
   createdAt          DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
 
@@ -1462,6 +1469,7 @@ model IntegrationToken {
   createdBy    User?                   @relation("IntegrationTokenCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   crmPipeline  CrmPipeline?            @relation(fields: [crmPipelineId], references: [id], onDelete: SetNull)
   crmStage     CrmStage?               @relation(fields: [crmStageId], references: [id], onDelete: SetNull)
+  documentConversation Conversation?   @relation(fields: [documentConversationId], references: [id], onDelete: Cascade)
   messageLogs  IntegrationMessageLog[]
 
   @@index([organizationId])
@@ -1524,6 +1532,30 @@ model IntegrationMessageLog {
   @@unique([integrationTokenId, idempotencyKey])
   @@index([integrationTokenId, createdAt])
   @@map("integration_message_logs")
+}
+
+/// PDF que um sistema externo entregou para sair num grupo da equipe. Uma linha
+/// por grupo e chave, gravada ANTES do envio: é o que impede a rotina que
+/// repete a chamada de mandar o mesmo PDF duas vezes. É por GRUPO, e não por
+/// token, para trocar o token no meio do dia não reabrir a chave.
+model GroupDocumentDelivery {
+  id             String   @id @default(uuid())
+  organizationId String
+  conversationId String
+  /// Escolhida por quem chama ("minhas-pendencias-2026-12-31").
+  key            String
+  /// "sending", "sent", "failed" (não saiu, pode repetir) ou "uncertain".
+  status         String   @default("sending")
+  filename       String
+  messageId      String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, key])
+  @@map("group_document_deliveries")
 }
 
 // ============================================================
