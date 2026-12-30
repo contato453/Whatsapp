@@ -31,10 +31,11 @@ const WHAT_COUNTS = [
   "É RECLAMAÇÃO, mesmo quando o cliente é educado, usa emoji ou agradece no fim:",
   '- não recebeu: diz que guia, nota, boleto, contracheque, recibo ou outro documento não chegou ("não recebi", "faltou a guia", "vocês não me mandaram");',
   '- veio errado: aponta erro em algo que o escritório fez, ou pede para corrigir o que o escritório entregou ("os contracheques vieram errados", "não localizei o desconto", "o nome veio cortado", "a guia veio com data de ontem");',
-  '- demora: cobra de novo algo que pediu em DIA ANTERIOR, algo prometido cujo prazo passou, ou a mesma coisa pela terceira vez no mesmo dia ("conseguiu?", "ainda não chegou", "falta muito?", "e o contrato?");',
+  '- demora: cobra de novo algo que pediu em DIA ANTERIOR, algo prometido cujo prazo passou, ou a mesma coisa pela terceira vez no mesmo dia ("conseguiu?", "ainda não chegou", "falta muito?", "e o contrato?"). Inclui perguntar como está um processo que o escritório toca há dias (abertura, alteração ou baixa de empresa, registro), mais ainda quando o cliente diz que está preocupado;',
   '- sem resposta: insiste porque a equipe não respondeu nada ("?", "perguntei acima", "passou despercebido");',
   '- não resolveu: a equipe respondeu e o cliente diz que não serve, que o prazo oferecido não resolve ou que a dúvida continua ("não resolve", "tinha que ser hoje", "não esclareceram minha dúvida");',
   '- orientação ruim: recebeu informação errada ou contraditória, ou não foi avisado de algo que devia saber ("estão me deixando confusa", "nunca fui informada disso");',
+  "- benefício que não funciona: vale-transporte, RioCard, Bilhete Único ou vale-refeição de funcionário sem saldo, bloqueado ou sem integração. Quem cuida da recarga é o escritório, então não é queixa sobre terceiros;",
   "- cobrou o que já fez: reclama que o escritório pediu de novo algo já enviado;",
   "- ferramenta com defeito: link, formulário ou arquivo do escritório que não abre, ou exigência do escritório de que o cliente se queixa;",
   "- discorda: contesta cálculo, desconto ou procedimento aplicado pelo escritório;",
@@ -64,13 +65,13 @@ const FACT_RULES: Record<ComplaintFact, string> = {
   vencido_ou_vence_hoje:
     "guia de imposto, parcelamento, salário, rescisão, férias ou prazo de órgão público que VENCE no próprio dia ou já venceu, e o documento não chegou ou chegou sem dar para pagar. Só ter pressa, precisar hoje ou ter recebido promessa para hoje não é isto",
   valor_errado:
-    "o que o escritório ENTREGOU ao cliente tem valor em dinheiro, hora extra, falta, verba ou desconto errado ou faltando, ou deixou um funcionário de fora do pagamento: guia, folha, contracheque, recibo, férias, rescisão, nota ou relatório de faturamento. Vale também quando o cliente pergunta se a correção que pediu já foi feita. Horário de trabalho, escala, data, nome, endereço ou texto errado em aditivo, termo ou contrato não é isto, nem perguntar por que o valor é aquele",
+    "o que o escritório ENTREGOU ao cliente tem valor em dinheiro, hora extra, falta, verba ou desconto errado ou faltando, ou deixou um funcionário de fora do pagamento: guia, folha, contracheque, recibo, férias, rescisão, nota ou relatório de faturamento. Vale também quando o cliente pergunta se a correção que pediu já foi feita, e quando ele compara os números e mostra que a folha não bate com o ponto (60 horas no ponto e 55 na folha), mesmo que só peça para conferir. Horário de trabalho, escala, data, nome, endereço ou texto errado em aditivo, termo ou contrato não é isto, nem perguntar por que o valor é aquele",
   risco_de_processo_ou_multa: "o cliente disse que pode ser processado, multado ou autuado por causa da falha",
   contesta_cobranca_do_escritorio: "não concorda com um valor que o ESCRITÓRIO cobrou dele",
   disse_que_esta_sendo_prejudicado:
     "disse com todas as letras que está sendo prejudicado, que está insatisfeito com o serviço ou que não aceita o que foi feito",
   erro_do_escritorio:
-    "o escritório errou no que fez, entregou ou orientou: nome, data, horário, cargo, endereço, texto, cálculo, cadastro ou arquivo errado, documento trocado ou informação errada. Vale mesmo que já tenha sido corrigido e que não tenha dado prejuízo. NÃO é isto: demora, falta de resposta ou documento que ainda não chegou, sem nada errado no conteúdo; dado que o próprio cliente mandou errado ou mudou depois; falha de governo, banco, cartão de transporte ou sistema de terceiros; diferença que o cliente só pediu para conferir e ninguém confirmou",
+    "o escritório errou no que fez, entregou ou orientou: nome, data, horário, cargo, endereço, texto, cálculo, cadastro ou arquivo errado, documento trocado ou informação errada. Vale mesmo que já tenha sido corrigido e que não tenha dado prejuízo. NÃO é isto: demora, falta de resposta ou documento que ainda não chegou, sem nada errado no conteúdo; dado que o próprio cliente mandou errado ou mudou depois; falha de governo, banco, cartão de transporte ou sistema de terceiros; dúvida que o cliente só pediu para conferir, sem apontar o que está diferente",
 };
 
 const FACTS = [

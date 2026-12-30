@@ -649,6 +649,24 @@ describe("relatório diário", { timeout: 20_000 }, () => {
     expect(sent[1]?.text).toContain("Rescisão com dias a mais. Faltou o recálculo. Enviado às 15h48.");
   });
 
+  it("sai com o nome da EMPRESA quando a queixa veio da conversa particular da pessoa", async () => {
+    settings({ ...enviar, financeiroConversationId: null });
+    const linked = { externalSource: "azevedo-os", externalReference: "wi" };
+    conversation("antigo", CS, "1@g.us", { ...linked, title: "WI ⇆ INATIVA", lastMessageAt: new Date("2026-01-01T12:00:00Z") });
+    conversation("atual", CS, "2@g.us", { ...linked, title: "x", customTitle: "WI Master ⇆ Contabilidade azevedo", lastMessageAt: new Date("2026-12-22T12:00:00Z") });
+    conversation("interno", CS, "3@g.us", { ...linked, title: "Demandas CS", lastMessageAt: new Date("2026-12-22T13:00:00Z") });
+    db.seed("conversation", { id: "alheia", organizationId: "org-2", type: "group", ...linked, title: "Outra ⇆ Contabilidade", customTitle: null, lastMessageAt: LEITURA });
+    registrada("cs", { companyKey: "os:wi", companyName: "Elenice Carius" });
+    // Vínculo sem grupo de cliente e pessoa sem vínculo: fica o nome da conversa.
+    registrada("cs", { companyKey: "os:sem-grupo", companyName: "Brunna - Land" });
+    registrada("cs", { companyKey: "9@lid", companyName: "Dra Shayenne" });
+    await dia(new ComplaintWorker(deps()));
+    expect(sent[0]?.text).toContain("WI Master: Guia vencida.");
+    expect(sent[0]?.text).toContain("Brunna - Land: Guia vencida.");
+    expect(sent[0]?.text).toContain("Dra Shayenne: Guia vencida.");
+    expect(sent[0]?.text).not.toMatch(/Elenice|Outra|Demandas|azevedo/);
+  });
+
   it("não manda o Financeiro para um grupo que a gerente da CS lê no AZVCHAT", async () => {
     const row = settings(enviar);
     db.seed("user", { id: "gerente", organizationId: ORG, name: "Gerente", role: "manager", status: "active" });

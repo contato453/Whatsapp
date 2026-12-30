@@ -36,9 +36,12 @@ export interface ClientGroup {
   items: ReportItem[];
 }
 
-/** O grupo do WhatsApp se chama "Cliente ⇆ Contabilidade": sobra o cliente. */
+/** O grupo do cliente se chama "Cliente ⇆ Contabilidade", com variações no fim. */
+export const isClientGroupTitle = (title: string): boolean => /\S\s*[⇆⇄↔]/.test(title);
+
+/** Do título do grupo sobra o cliente; título sem a seta fica como está. */
 export const clientName = (title: string): string =>
-  whatsappSafe(title, 80).replace(/\s*[⇆⇄↔]\s*contabilidade\s*$/i, "").trim() || whatsappSafe(title, 80);
+  whatsappSafe(title, 80).replace(/\s*[⇆⇄↔].*$/, "").trim() || whatsappSafe(title, 80);
 
 /**
  * A leitura aponta cada queixa, e o relatório conta CLIENTES: em 28/12, 19

@@ -404,7 +404,8 @@ export class MemoryPrisma {
     let rows = this.filter(table, args.where);
     const orders = Array.isArray(args.orderBy) ? args.orderBy : args.orderBy ? [args.orderBy] : [];
     for (const order of [...orders].reverse()) {
-      const [field, direction] = Object.entries(order)[0] as [string, string];
+      const [field, rule] = Object.entries(order)[0] as [string, string | { sort: string }];
+      const direction = typeof rule === "string" ? rule : rule.sort;
       rows = [...rows].sort((a, b) => (direction === "desc" ? -1 : 1) * compare(a[field], b[field]));
     }
     if (args.distinct) {
