@@ -66,6 +66,8 @@ export function serializeUser(user: User) {
     // WhatsApp pessoal: só para o próprio dono e para o admin (nunca no
     // diretório que circula entre colegas).
     whatsappPhone: user.whatsappPhone,
+    // Login que dura dias. Mesma régua do telefone: fora do diretório.
+    longSession: user.longSessionSince != null,
     // Preferência pessoal, só do próprio dono: fica fora de
     // serializeUserDirectory, que é o usuário visto por terceiros.
     notificationSound: user.notificationSound,

@@ -146,6 +146,10 @@ model User {
   /// como mensagem RECEBIDA, igual à do cliente, e sem este número a IA
   /// continuava falando por cima. Ver `lib/team-phone.ts`.
   whatsappPhone      String?
+  /// Sessão longa (`LONG_SESSION_DAYS`): nulo = prazo normal. É DATA, e não
+  /// sim/não, porque também serve de corte: token longo emitido antes dela
+  /// não vale mais. Só o administrador marca. Ver `lib/session-token.ts`.
+  longSessionSince   DateTime?
   createdAt          DateTime           @default(now())
   updatedAt          DateTime           @updatedAt
 

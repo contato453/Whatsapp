@@ -24,6 +24,8 @@ const createUserSchema = z.object({
   signMessages: z.boolean().optional(),
   /** WhatsApp pessoal: a IA reconhece a equipe que responde pelo celular */
   whatsappPhone: z.string().max(40).nullable().optional(),
+  /** Login que dura dias em vez de horas (`LONG_SESSION_DAYS`) */
+  longSession: z.boolean().optional(),
   whatsappInstanceIds: instanceIdsSchema.optional(),
   departmentIds: departmentIdsSchema.optional(),
 });
@@ -36,6 +38,8 @@ const updateUserSchema = z.object({
   status: z.enum(["active", "inactive"]).optional(),
   signMessages: z.boolean().optional(),
   whatsappPhone: z.string().max(40).nullable().optional(),
+  /** Login que dura dias em vez de horas (`LONG_SESSION_DAYS`) */
+  longSession: z.boolean().optional(),
   whatsappInstanceIds: instanceIdsSchema.optional(),
   departmentIds: departmentIdsSchema.optional(),
 });
@@ -136,6 +140,7 @@ export async function userRoutes(app: FastifyInstance, deps: AppDeps): Promise<v
         role: body.role,
         signMessages: body.signMessages ?? false,
         whatsappPhone,
+        longSessionSince: body.longSession ? new Date() : null,
         whatsappAccess: {
           create: instanceIds.map((whatsappInstanceId) => ({ whatsappInstanceId })),
         },
@@ -156,7 +161,7 @@ export async function userRoutes(app: FastifyInstance, deps: AppDeps): Promise<v
       entityId: user.id,
       // O papel entra no registro: com quatro papéis, "quem foi criado como
       // Gerente" é pergunta de auditoria, e o registro não a respondia.
-      metadata: { role: user.role },
+      metadata: { role: user.role, ...(user.longSessionSince ? { longSession: true } : {}) },
     });
     return reply.status(201).send({ user: serializeUserWithAccess(user) });
   });
@@ -224,6 +229,24 @@ export async function userRoutes(app: FastifyInstance, deps: AppDeps): Promise<v
     if (whatsappPhone) {
       await assertTeamPhoneAvailable(deps.prisma, request.user.organizationId, whatsappPhone, id);
     }
+
+    /**
+     * Sessão longa: marcar grava a data, desmarcar a apaga. Redefinir a senha
+     * de quem a tem ADIANTA a data, e com isso derruba os tokens de 30 dias
+     * já emitidos: senha trocada porque vazou não pode deixar o acesso antigo
+     * aberto por um mês. Nos demais casos fica como está, senão salvar o
+     * cadastro por outro motivo deslogaria a pessoa.
+     */
+    const longSession = body.longSession ?? user.longSessionSince != null;
+    const longSessionSince = !longSession
+      ? null
+      : user.longSessionSince && !body.password
+        ? user.longSessionSince
+        : new Date();
+    const longSessionChanged = longSession !== (user.longSessionSince != null);
+    const longSessionCut =
+      user.longSessionSince != null &&
+      longSessionSince?.getTime() !== user.longSessionSince.getTime();
 
     const instanceIds = body.whatsappInstanceIds
       ? await assertInstancesInOrg(body.whatsappInstanceIds, request.user.organizationId)
@@ -298,6 +321,7 @@ export async function userRoutes(app: FastifyInstance, deps: AppDeps): Promise<v
           ...(body.status ? { status: body.status } : {}),
           ...(body.signMessages === undefined ? {} : { signMessages: body.signMessages }),
           ...(whatsappPhone === undefined ? {} : { whatsappPhone }),
+          ...(longSessionChanged || longSessionCut ? { longSessionSince } : {}),
           ...(body.password ? { passwordHash: await bcrypt.hash(body.password, 10) } : {}),
         },
         include: {
@@ -310,11 +334,13 @@ export async function userRoutes(app: FastifyInstance, deps: AppDeps): Promise<v
     /**
      * Mudou papel, status ou o recorte de acesso: as sessões de tempo real
      * abertas ainda estão nas salas antigas, então caem aqui. A API já
-     * revalida a cada requisição; o socket revalida ao reconectar.
+     * revalida a cada requisição; o socket revalida ao reconectar. Sessão
+     * longa cortada cai pelo mesmo caminho.
      */
     if (
       updated.role !== user.role ||
       updated.status !== user.status ||
+      longSessionCut ||
       instanceIds ||
       departmentIds
     ) {
@@ -327,12 +353,16 @@ export async function userRoutes(app: FastifyInstance, deps: AppDeps): Promise<v
       action: "user.updated",
       entityType: "User",
       entityId: id,
-      ...(instanceIds || departmentIds || updated.role !== user.role || updated.whatsappPhone !== user.whatsappPhone
+      ...(instanceIds || departmentIds || updated.role !== user.role || updated.whatsappPhone !== user.whatsappPhone || longSessionChanged || longSessionCut
         ? {
             metadata: {
               // O número em si não vai para o registro: é dado pessoal, e o
               // que a auditoria precisa responder é quem mexeu e quando.
               ...(updated.whatsappPhone !== user.whatsappPhone ? { whatsappPhoneChanged: true } : {}),
+              // Quem ligou ou desligou o login de 30 dias, e quando os logins
+              // longos abertos foram cortados por troca de senha.
+              ...(longSessionChanged ? { longSession } : {}),
+              ...(longSessionCut && !longSessionChanged ? { longSessionsRevoked: true } : {}),
               // Troca de papel registra o de antes e o de depois: promover a
               // Gerente dá acesso ao Quality, e isso precisa ter autor e data.
               ...(updated.role !== user.role

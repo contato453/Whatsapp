@@ -14,6 +14,7 @@ import { extensionFromMime } from "../../lib/media-storage.js";
 import { loadPermissions } from "../../lib/permissions.js";
 import { loadOrganizationFeatures } from "../../lib/organization-features.js";
 import { serializeSessionUser } from "../../lib/serialize.js";
+import { signSessionToken } from "../../lib/session-token.js";
 import type { AppDeps } from "../../types.js";
 
 const loginSchema = z.object({
@@ -76,20 +77,12 @@ export async function authRoutes(app: FastifyInstance, deps: AppDeps): Promise<v
         throw new AppError(LOGIN_OUTSIDE_SCHEDULE_MESSAGE, 403, "login_outside_schedule");
       }
 
-      const token = await app.jwt.sign(
-        {
-          sub: user.id,
-          organizationId: user.organizationId,
-          role: user.role,
-          name: user.name,
-          email: user.email,
-        },
-        { expiresIn: deps.config.JWT_EXPIRES_IN },
-      );
+      const token = signSessionToken(app, user, deps.config.JWT_EXPIRES_IN);
       deps.audit.record({
         organizationId: user.organizationId,
         userId: user.id,
         action: "auth.login",
+        ...(user.longSessionSince ? { metadata: { longSession: true } } : {}),
         ip: request.ip,
       });
       // Registrado depois da autenticação: tentativa falha não conta como acesso.
@@ -182,16 +175,7 @@ export async function authRoutes(app: FastifyInstance, deps: AppDeps): Promise<v
       entityId: user.id,
       ip: request.ip,
     });
-    const token = await app.jwt.sign(
-      {
-        sub: user.id,
-        organizationId: user.organizationId,
-        role: user.role,
-        name: user.name,
-        email: user.email,
-      },
-      { expiresIn: deps.config.JWT_EXPIRES_IN },
-    );
+    const token = signSessionToken(app, user, deps.config.JWT_EXPIRES_IN);
     const permissions = await loadPermissions(deps.prisma, request.user);
     return {
       token,

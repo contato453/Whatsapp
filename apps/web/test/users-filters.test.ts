@@ -39,6 +39,7 @@ function usuario(overrides: Partial<UserWithAccessDto> & { id: string }): UserWi
     status: "active",
     signMessages: false,
     whatsappPhone: null,
+    longSession: false,
     notificationSound: "sound_1",
     notificationVolume: "medium",
     hasAvatar: false,
