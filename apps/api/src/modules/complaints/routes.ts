@@ -20,6 +20,7 @@ import { asAreas, canViewComplaints, loadComplaintAccess, reportExposure } from 
 import { civilKey } from "../../lib/complaints/report.js";
 import { complaintInclude, serializeComplaint, serializeComplaintRun } from "../../lib/complaints/serialize.js";
 import { AppError, NotFoundError } from "../../lib/errors.js";
+import { composeDailyReport } from "../../services/complaints/daily-report.js";
 import { ComplaintReviewer } from "../../services/complaints/reviewer.js";
 import type { AppDeps } from "../../types.js";
 import { addCivilDays, civilDateIn, safeTimeZone, zonedTimeToUtc, type CivilDate } from "../dashboard/metrics.js";
@@ -54,10 +55,8 @@ const areas = z.array(z.enum(COMPLAINT_AREAS)).max(COMPLAINT_AREAS.length);
 const settingsSchema = z.object({
   enabled: z.boolean(),
   sendEnabled: z.boolean(),
-  heavyAlertEnabled: z.boolean(),
-  reportWeekday: z.number().int().min(0).max(6),
-  // Entre a leitura da madrugada e o fim da tarde.
-  sendTime: z.string().regex(/^(0[6-9]|1[0-8]):[0-5]\d$/, "Horário entre 06:00 e 18:59"),
+  // Até 21:59: com a tolerância de atraso, o relatório ainda sai no mesmo dia.
+  sendTime: z.string().regex(/^(0[6-9]|1\d|2[01]):[0-5]\d$/, "Horário entre 06:00 e 21:59"),
   model: z.string().trim().min(1).max(120).nullable(),
   instanceIds: z.array(uuid).max(50),
   excludedConversationIds: z.array(uuid).max(200),
@@ -72,8 +71,6 @@ function serializeSettings(row: SettingsRow | null): ComplaintSettingsDto {
   return {
     enabled: row?.enabled ?? false,
     sendEnabled: row?.sendEnabled ?? false,
-    heavyAlertEnabled: row?.heavyAlertEnabled ?? COMPLAINT_DEFAULTS.heavyAlertEnabled,
-    reportWeekday: row?.reportWeekday ?? COMPLAINT_DEFAULTS.reportWeekday,
     sendTime: row?.sendTime ?? COMPLAINT_DEFAULTS.sendTime,
     model: row?.model ?? null,
     instanceIds: row?.instances.map((item) => item.instanceId) ?? [],
@@ -321,16 +318,14 @@ export async function complaintRoutes(app: FastifyInstance, deps: AppDeps): Prom
     const data = {
       enabled: body.enabled,
       sendEnabled: body.sendEnabled,
-      heavyAlertEnabled: body.heavyAlertEnabled,
-      reportWeekday: body.reportWeekday,
       sendTime: body.sendTime,
       model: body.model,
       excludedConversationIds: body.excludedConversationIds,
       csConversationId: body.csConversationId,
       financeiroConversationId: body.financeiroConversationId,
       updatedById: sub,
-      // Ligar de dia não dispara a leitura na hora: a primeira é a da
-      // madrugada seguinte. E o que já estava registrado não vira aviso.
+      // Ligar de dia não dispara a leitura na hora: a primeira é a da madrugada
+      // seguinte ou, com o envio ligado, a que vem antes do relatório.
       ...(body.enabled && !previous?.enabled
         ? { lastNightlyDate: civilKey(civilDateIn(await officeTimeZone(organizationId), new Date())) }
         : {}),
@@ -360,6 +355,30 @@ export async function complaintRoutes(app: FastifyInstance, deps: AppDeps): Prom
       ip: request.ip,
     });
     return { settings: serializeSettings(saved) };
+  });
+
+  // PRÉVIA: o texto que iria para o grupo com o que foi lido naquele dia. Sai do
+  // mesmo caminho do envio, e nada é mandado.
+  app.post("/complaints/report-preview", admin, async (request) => {
+    const { organizationId } = request.user;
+    const body = z
+      .object({ area: z.enum(COMPLAINT_AREAS), date: civilDate, test: z.boolean().default(false) })
+      .parse(request.body);
+    const { start, end } = await period(organizationId, body.date, body.date, 1);
+    const text = await composeDailyReport(
+      { prisma, logger: deps.logger.child({ module: "complaints" }), aiCipher: deps.aiCipher },
+      {
+        organizationId,
+        area: body.area,
+        day: body.date,
+        since: null,
+        period: [{ occurredAt: { gte: start, lt: end } }, { repeatedAt: { gte: start, lt: end } }],
+        from: start,
+        incomplete: false,
+        isTest: body.test,
+      },
+    );
+    return { text };
   });
 
   app.get("/complaints/runs", admin, async (request) => {

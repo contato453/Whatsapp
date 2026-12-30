@@ -3,51 +3,52 @@ import {
   COMPLAINT_AREAS,
   COMPLAINT_AREA_LABELS,
   COMPLAINT_LIMITS,
-  compareComplaints,
-  summarizeComplaints,
   type ComplaintArea,
 } from "@azvchat/shared";
 import type { WhatsAppProvider } from "@azvchat/whatsapp";
 import { loadAttendanceSettings } from "../../lib/attendance-settings.js";
 import { reportExposure } from "../../lib/complaints/access.js";
-import {
-  buildHeavyAlert,
-  buildWeeklyReport,
-  civilKey,
-  complaintsLink,
-  lastReportWeek,
-  type ReportWeek,
-} from "../../lib/complaints/report.js";
-import { complaintInclude, serializeComplaint } from "../../lib/complaints/serialize.js";
+import { civilKey } from "../../lib/complaints/report.js";
 import { GroupNoticeNotSentError, postGroupNotice } from "../../lib/group-notice.js";
 import type { AuditService } from "../../modules/audit/service.js";
-import { civilDateIn, safeTimeZone, zonedTimeToUtc } from "../../modules/dashboard/metrics.js";
-import { conversationLink } from "../ai/supervision-notice.js";
+import {
+  addCivilDays,
+  civilDateIn,
+  safeTimeZone,
+  weekdayOf,
+  zonedTimeToUtc,
+  type CivilDate,
+} from "../../modules/dashboard/metrics.js";
+import { composeDailyReport } from "./daily-report.js";
 import { ComplaintReviewer, type ComplaintReviewerDeps } from "./reviewer.js";
 
 /**
- * O RELÓGIO DO AGENTE REVISOR: lê de madrugada e, com o envio ligado, manda o
- * aviso das pesadas de manhã e o relatório no dia configurado.
+ * O RELÓGIO DO AGENTE REVISOR: lê as conversas uma vez por dia e, com o envio
+ * ligado, manda o relatório de segunda a sexta na hora configurada.
+ *
+ * Com o envio ligado a leitura roda MINUTOS ANTES do relatório, e não de
+ * madrugada: às 19h a equipe quer o dia de hoje. O que chega depois disso, e o
+ * fim de semana, entra no relatório do próximo dia útil, porque ele cobre tudo
+ * que foi encontrado desde o último que saiu.
  *
  * Todo o estado está no banco (dia da última leitura, marca por conversa e uma
  * linha por envio), então deploy e reinício não repetem nem pulam nada. A API
  * roda em instância única, como o resto dos workers daqui.
  */
-const TICK_MS = 5 * 60_000;
+/** Um minuto: "às 19h" não pode virar 19h05. */
+const TICK_MS = 60_000;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const MAX_BACKLOG_MS = 7 * DAY_MS;
-/** Relatório atrasado ainda sai até este prazo; depois, só na tela. */
-const REPORT_GRACE_MS = 2 * DAY_MS;
-const ALERT_MAX_AGE_MS = 2 * DAY_MS;
-/** Servidor que voltou de noite espera a manhã seguinte. */
-const SEND_UNTIL_HOUR = 20;
+/** Servidor fora do ar na hora ainda manda até aqui; depois, vai no seguinte. */
+const REPORT_GRACE_MS = 2 * HOUR_MS;
+/** Leitura que falhou antes do relatório é tentada de novo; as marcas pulam o que já foi lido. */
+const MAX_READS_PER_REPORT = 3;
 const MAX_ATTEMPTS = 3;
 
 export interface ComplaintWorkerDeps extends ComplaintReviewerDeps {
   provider: WhatsAppProvider;
   audit: AuditService;
-  webOrigin: string | null;
 }
 
 interface Target {
@@ -108,8 +109,8 @@ export class ComplaintWorker {
       for (const settings of all) {
         const attendance = await loadAttendanceSettings(this.deps.prisma, settings.organizationId);
         const timeZone = safeTimeZone(attendance.timezone);
-        await this.nightly(settings, timeZone, now);
-        // Só depois da leitura: relatório com a noite pela metade sairia errado.
+        await this.read(settings, timeZone, now);
+        // Só depois da leitura: relatório com ela pela metade sairia errado.
         if (settings.sendEnabled) await this.deliver(settings, timeZone, now);
       }
     } catch (err) {
@@ -119,13 +120,24 @@ export class ComplaintWorker {
     }
   }
 
-  private async nightly(settings: ComplaintSettings, timeZone: string, now: Date): Promise<void> {
+  /** Hora do relatório de hoje, e a da leitura que vem antes dele. */
+  private reportTimes(settings: ComplaintSettings, timeZone: string, today: CivilDate) {
+    const [hour, minute] = settings.sendTime.split(":").map(Number);
+    const sendAt = zonedTimeToUtc(timeZone, today, hour ?? 19, minute ?? 0);
+    return { sendAt, readAt: new Date(sendAt.getTime() - COMPLAINT_LIMITS.readLeadMinutes * 60_000) };
+  }
+
+  private async read(settings: ComplaintSettings, timeZone: string, now: Date): Promise<void> {
     const { prisma } = this.deps;
     const { organizationId } = settings;
     const today = civilDateIn(timeZone, now);
-    const key = civilKey(today);
+    const { readAt } = this.reportTimes(settings, timeZone, today);
+    // A trava leva a hora quando a leitura é a do relatório: ligar o envio num
+    // dia já lido de madrugada precisa ler de novo, senão ele sairia sem o dia.
+    const key = settings.sendEnabled ? `${civilKey(today)} ${settings.sendTime}` : civilKey(today);
     if (settings.lastNightlyDate === key) return;
-    if (now < zonedTimeToUtc(timeZone, today, COMPLAINT_LIMITS.nightlyHour, 0)) return;
+    if (!settings.sendEnabled && settings.lastNightlyDate?.startsWith(key)) return;
+    if (now < (settings.sendEnabled ? readAt : zonedTimeToUtc(timeZone, today, COMPLAINT_LIMITS.nightlyHour, 0))) return;
     const reserved = await prisma.complaintSettings.updateMany({
       // `not` descarta a coluna nula em SQL; por isso o ramo explícito.
       where: { id: settings.id, enabled: true, OR: [{ lastNightlyDate: null }, { lastNightlyDate: { not: key } }] },
@@ -153,24 +165,52 @@ export class ComplaintWorker {
     const from = new Date(Math.max(wanted.getTime(), now.getTime() - MAX_BACKLOG_MS));
     const runId = await this.reviewer.start({ organizationId, kind: "nightly", from, to: now });
     await this.reviewer.execute(runId);
+    if (settings.sendEnabled) await this.retryFailedRead(settings, runId, readAt);
+  }
+
+  /** IA fora do ar às 18h50 não pode custar o relatório das 19h. */
+  private async retryFailedRead(settings: ComplaintSettings, runId: string, readAt: Date): Promise<void> {
+    const { prisma } = this.deps;
+    const run = await prisma.complaintRun.findUnique({
+      where: { id: runId },
+      select: { status: true, failureReason: true },
+    });
+    // Teto de custo não é queda: repetir só gastaria mais.
+    if (!run || run.status === "completed" || run.failureReason === "cost_cap") return;
+    const tries = await prisma.complaintRun.count({
+      where: { organizationId: settings.organizationId, kind: "nightly", periodTo: { gte: readAt } },
+    });
+    if (tries < MAX_READS_PER_REPORT) {
+      await prisma.complaintSettings.update({ where: { id: settings.id }, data: { lastNightlyDate: null } });
+    }
   }
 
   private async deliver(settings: ComplaintSettings, timeZone: string, now: Date): Promise<void> {
     const today = civilDateIn(timeZone, now);
-    const [hour, minute] = settings.sendTime.split(":").map(Number);
-    const opens = zonedTimeToUtc(timeZone, today, hour ?? 8, minute ?? 0);
-    if (now < opens || now >= zonedTimeToUtc(timeZone, today, SEND_UNTIL_HOUR, 0)) return;
+    const weekday = weekdayOf(today);
+    if (weekday === 0 || weekday === 6) return;
+    const { sendAt, readAt } = this.reportTimes(settings, timeZone, today);
+    if (now < sendAt || now.getTime() - sendAt.getTime() > REPORT_GRACE_MS) return;
+    // Ligar o envio depois da hora não dispara o relatório que já passou.
+    if (!settings.sendEnabledAt || settings.sendEnabledAt > sendAt) return;
 
     const targets: Record<ComplaintArea, string | null> = {
       cs: settings.csConversationId,
       financeiro: settings.financeiroConversationId,
     };
     for (const area of COMPLAINT_AREAS) {
+      if (!targets[area] || !(await this.stillDue(settings.organizationId, area, civilKey(today)))) continue;
       const target = await this.readyTarget(settings, area, targets[area]);
-      if (!target) continue;
-      if (settings.heavyAlertEnabled) await this.sendAlerts(settings, area, target, today, timeZone, now);
-      await this.sendWeekly(settings, area, target, timeZone, now, { hour: hour ?? 8, minute: minute ?? 0 });
+      if (target) await this.sendDaily(settings, area, target, today, readAt, timeZone);
     }
+  }
+
+  /** Antes de montar o texto, que chama a IA: a volta de cada minuto repetiria. */
+  private async stillDue(organizationId: string, area: ComplaintArea, key: string): Promise<boolean> {
+    const row = await this.deps.prisma.complaintDelivery.findUnique({
+      where: { organizationId_area_kind_key: { organizationId, area, kind: "daily", key } },
+    });
+    return !row || (row.status === "failed" && row.attempts < MAX_ATTEMPTS);
   }
 
   /**
@@ -205,99 +245,44 @@ export class ComplaintWorker {
     return target;
   }
 
-  private async sendAlerts(
+  private async sendDaily(
     settings: ComplaintSettings,
     area: ComplaintArea,
     target: Target,
-    today: ReturnType<typeof civilDateIn>,
+    today: CivilDate,
+    readAt: Date,
     timeZone: string,
-    now: Date,
-  ): Promise<void> {
-    if (!settings.sendEnabledAt) return;
-    const { prisma } = this.deps;
-    const since = new Date(Math.max(settings.sendEnabledAt.getTime(), now.getTime() - ALERT_MAX_AGE_MS));
-    const rows = await prisma.complaint.findMany({
-      where: {
-        organizationId: settings.organizationId,
-        isTest: false,
-        area,
-        severity: "pesada",
-        reviewStatus: { not: "discarded" },
-        alertedAt: null,
-        createdAt: { gte: since },
-      },
-      include: complaintInclude,
-    });
-    if (rows.length === 0) return;
-    const usedToday = await prisma.complaintDelivery.count({
-      where: {
-        organizationId: settings.organizationId,
-        area,
-        kind: "alert",
-        createdAt: { gte: zonedTimeToUtc(timeZone, today, 0, 0) },
-      },
-    });
-    const items = rows.map(serializeComplaint).sort(compareComplaints);
-    for (const item of items.slice(0, Math.max(0, COMPLAINT_LIMITS.maxAlertsPerMorning - usedToday))) {
-      const link = item.conversationId ? conversationLink(this.deps.webOrigin, item.conversationId) : null;
-      const sent = await this.sendOnce(settings, area, "alert", item.id, target, buildHeavyAlert(item, link));
-      if (sent) await prisma.complaint.update({ where: { id: item.id }, data: { alertedAt: new Date() } });
-    }
-  }
-
-  private async sendWeekly(
-    settings: ComplaintSettings,
-    area: ComplaintArea,
-    target: Target,
-    timeZone: string,
-    now: Date,
-    time: { hour: number; minute: number },
   ): Promise<void> {
     const { prisma } = this.deps;
     const { organizationId } = settings;
-    const week = lastReportWeek(now, timeZone, settings.reportWeekday);
-    const dueAt = zonedTimeToUtc(timeZone, civilDateIn(timeZone, week.to), time.hour, time.minute);
-    if (now < dueAt || now.getTime() - dueAt.getTime() > REPORT_GRACE_MS) return;
-    // Ligar o envio depois da hora não dispara o relatório que já passou.
-    if (!settings.sendEnabledAt || settings.sendEnabledAt > dueAt) return;
-
-    const rows = await prisma.complaint.findMany({
-      where: { organizationId, isTest: false, area, occurredAt: { gte: week.from, lt: week.to } },
-      include: complaintInclude,
+    // Só o que SAIU: relatório que falhou deixa o dia dele para o seguinte.
+    const last = await prisma.complaintDelivery.findFirst({
+      where: { organizationId, area, kind: "daily", status: "sent" },
+      orderBy: { createdAt: "desc" },
     });
-    const text = buildWeeklyReport({
-      area,
-      week,
-      summary: summarizeComplaints(rows.map(serializeComplaint)),
-      incomplete: await this.weekIncomplete(organizationId, week),
-      link: complaintsLink(this.deps.webOrigin, {
-        area,
-        from: civilKey(civilDateIn(timeZone, week.from)),
-        to: civilKey(civilDateIn(timeZone, new Date(week.to.getTime() - 1))),
-      }),
-    });
-    await this.sendOnce(settings, area, "weekly", week.key, target, text);
-  }
-
-  /**
-   * A leitura cobriu a semana? Noite que falhou no meio e foi recuperada na
-   * seguinte não conta: o que vale é a última ter terminado bem depois do fim
-   * da semana, e a primeira de todas ter começado antes dela.
-   */
-  private async weekIncomplete(organizationId: string, week: ReportWeek): Promise<boolean> {
-    const { prisma } = this.deps;
-    const where = { organizationId, kind: "nightly" } as const;
-    const last = await prisma.complaintRun.findFirst({
-      where,
+    const dayStart = zonedTimeToUtc(timeZone, today, 0, 0);
+    const from = last?.createdAt ?? dayStart;
+    const lastDay = last ? civilDateIn(timeZone, last.createdAt) : null;
+    const lastRun = await prisma.complaintRun.findFirst({
+      where: { organizationId, kind: "nightly" },
       orderBy: { startedAt: "desc" },
       select: { status: true, periodTo: true },
     });
-    const first = await prisma.complaintRun.findFirst({
-      where,
-      orderBy: { periodFrom: "asc" },
-      select: { periodFrom: true },
+    const text = await composeDailyReport(this.deps, {
+      organizationId,
+      area,
+      day: today,
+      since: lastDay && civilKey(lastDay) !== civilKey(addCivilDays(today, -1)) ? lastDay : null,
+      // Pela hora em que foi ENCONTRADA: mensagem que chegou atrasada ao
+      // AZVCHAT teria ficado entre um relatório e outro. No primeiro não há
+      // "desde o último", e a leitura da madrugada já trouxe o dia anterior.
+      period: last
+        ? [{ createdAt: { gt: from } }, { repeatedAt: { gt: from } }]
+        : [{ occurredAt: { gte: from } }, { repeatedAt: { gte: from } }],
+      from,
+      incomplete: !lastRun || lastRun.status !== "completed" || lastRun.periodTo < readAt,
     });
-    return !last || last.status !== "completed" || last.periodTo < week.to || !first || first.periodFrom > week.from;
+    await this.sendOnce(settings, area, civilKey(today), target, text);
   }
 
   /**
@@ -308,13 +293,13 @@ export class ComplaintWorker {
   private async sendOnce(
     settings: ComplaintSettings,
     area: ComplaintArea,
-    kind: "alert" | "weekly",
     key: string,
     target: Target,
     text: string,
-  ): Promise<boolean> {
+  ): Promise<void> {
     const { prisma, logger, audit } = this.deps;
     const { organizationId } = settings;
+    const kind = "daily";
     const where = { organizationId_area_kind_key: { organizationId, area, kind, key } };
     try {
       await prisma.complaintDelivery.create({ data: { organizationId, area, kind, key } });
@@ -324,7 +309,7 @@ export class ComplaintWorker {
         where: { organizationId, area, kind, key, status: "failed", attempts: { lt: MAX_ATTEMPTS } },
         data: { status: "sending", attempts: { increment: 1 } },
       });
-      if (retried.count === 0) return false;
+      if (retried.count === 0) return;
     }
     try {
       await postGroupNotice(
@@ -341,7 +326,7 @@ export class ComplaintWorker {
       logger.warn({ event: "complaint_report_send_failed", area, kind, error: String(err) });
       if (err instanceof GroupNoticeNotSentError) {
         await prisma.complaintDelivery.update({ where, data: { status: "failed" } });
-        return false;
+        return;
       }
       // Saiu no WhatsApp e falhou ao gravar na Inbox: conta como enviado.
     }
@@ -354,6 +339,5 @@ export class ComplaintWorker {
       metadata: { area, kind, key },
     });
     logger.info({ event: "complaint_report_sent", area, kind, conversationId: target.id });
-    return true;
   }
 }

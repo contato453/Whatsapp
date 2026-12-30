@@ -65,7 +65,7 @@ export function parseCheckResponse(raw: string | null): ComplaintCheckResponse |
   return parseJson(raw, checkSchema);
 }
 
-function parseJson<T extends z.ZodTypeAny>(raw: string | null, schema: T): z.output<T> | null {
+export function parseJson<T extends z.ZodTypeAny>(raw: string | null, schema: T): z.output<T> | null {
   if (!raw) return null;
   const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
   try {

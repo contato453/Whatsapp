@@ -30,12 +30,19 @@ export const COMPLAINT_SEVERITY_LABELS: Record<ComplaintSeverity, string> = {
  * o cliente, depois o prejuízo que já aconteceu, depois o que pode acontecer.
  * A ORDEM DA LISTA É A ORDEM DO RELATÓRIO.
  */
-export const COMPLAINT_IMPACTS = ["perda_cliente", "prejuizo_ocorrido", "risco_prejuizo", "incomodo"] as const;
+export const COMPLAINT_IMPACTS = [
+  "perda_cliente",
+  "prejuizo_ocorrido",
+  "risco_prejuizo",
+  "erro_escritorio",
+  "incomodo",
+] as const;
 export type ComplaintImpact = (typeof COMPLAINT_IMPACTS)[number];
 export const COMPLAINT_IMPACT_LABELS: Record<ComplaintImpact, string> = {
   perda_cliente: "Risco de perder o cliente",
   prejuizo_ocorrido: "Prejuízo já aconteceu",
   risco_prejuizo: "Risco de prejuízo",
+  erro_escritorio: "Erro do escritório",
   incomodo: "Incômodo sem prejuízo",
 };
 
@@ -45,6 +52,9 @@ export const COMPLAINT_IMPACT_LABELS: Record<ComplaintImpact, string> = {
  * No primeiro teste a IA dizia direto "pesada" ou "leve", com uma definição
  * aberta ("pode causar prejuízo"), e marcou 183 pesadas onde a leitura humana
  * viu 53. Pergunta objetiva tem resposta estável; julgamento, não.
+ *
+ * `erro_do_escritorio` é regra do dono do escritório (28/12/2026): todo erro
+ * nosso é reclamação pesada, mesmo o que já foi corrigido e não custou nada.
  */
 export const COMPLAINT_FACTS = [
   "quer_sair",
@@ -56,6 +66,7 @@ export const COMPLAINT_FACTS = [
   "risco_de_processo_ou_multa",
   "contesta_cobranca_do_escritorio",
   "disse_que_esta_sendo_prejudicado",
+  "erro_do_escritorio",
 ] as const;
 export type ComplaintFact = (typeof COMPLAINT_FACTS)[number];
 
@@ -69,6 +80,7 @@ const FACT_IMPACT: Record<ComplaintFact, ComplaintImpact> = {
   risco_de_processo_ou_multa: "risco_prejuizo",
   contesta_cobranca_do_escritorio: "risco_prejuizo",
   disse_que_esta_sendo_prejudicado: "risco_prejuizo",
+  erro_do_escritorio: "erro_escritorio",
 };
 
 /** Qualquer fato torna a reclamação pesada; o mais grave dá o impacto. */
@@ -99,7 +111,7 @@ export const COMPLAINT_REVIEW_STATUS_LABELS: Record<ComplaintReviewStatus, strin
 export const COMPLAINT_RUN_KINDS = ["nightly", "test"] as const;
 export type ComplaintRunKind = (typeof COMPLAINT_RUN_KINDS)[number];
 export const COMPLAINT_RUN_KIND_LABELS: Record<ComplaintRunKind, string> = {
-  nightly: "Leitura da noite",
+  nightly: "Leitura diária",
   test: "Teste",
 };
 export const COMPLAINT_RUN_STATUSES = ["running", "completed", "partial", "failed"] as const;
@@ -124,8 +136,10 @@ export const COMPLAINT_FAILURE_LABELS = {
 export type ComplaintFailureReason = keyof typeof COMPLAINT_FAILURE_LABELS;
 
 export const COMPLAINT_LIMITS = {
-  /** Hora (do escritório) a partir da qual a leitura da noite começa. */
+  /** Hora (do escritório) da leitura enquanto o envio está desligado. */
   nightlyHour: 3,
+  /** Com o envio ligado, a leitura começa este tanto antes do relatório. */
+  readLeadMinutes: 10,
   /** Teto de custo da leitura da noite. A normal custa centavos. */
   nightlyCostCapUsd: 0.5,
   /** Teto de custo do teste sobre o período escolhido. */
@@ -143,15 +157,10 @@ export const COMPLAINT_LIMITS = {
   firstReadHours: 24,
   topCount: 10,
   companyRankingCount: 5,
-  /** Avisos de reclamação pesada por área, por manhã. O resto fica na tela. */
-  maxAlertsPerMorning: 5,
 } as const;
 
 export const COMPLAINT_DEFAULTS = {
-  heavyAlertEnabled: true,
-  /** Segunda-feira. */
-  reportWeekday: 1,
-  sendTime: "08:00",
+  sendTime: "19:00",
 } as const;
 
 export interface ComplaintAccessDto {
@@ -224,8 +233,7 @@ export interface ComplaintSettingsDto {
   enabled: boolean;
   /** Enquanto desligado, nada sai no WhatsApp. */
   sendEnabled: boolean;
-  heavyAlertEnabled: boolean;
-  reportWeekday: number;
+  /** Hora do relatório, de segunda a sexta. */
   sendTime: string;
   model: string | null;
   instanceIds: string[];

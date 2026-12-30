@@ -2926,10 +2926,10 @@ model ComplaintSettings {
   organizationId           String    @unique
   enabled                  Boolean   @default(false)
   sendEnabled              Boolean   @default(false)
+  /// APOSENTADAS com o relatório diário (28/12/2026): sem leitura nem escrita.
   heavyAlertEnabled        Boolean   @default(true)
-  /// 0 = domingo ... 6 = sábado.
   reportWeekday            Int       @default(1)
-  /// "HH:MM" no fuso do escritório.
+  /// "HH:MM" no fuso do escritório: hora do relatório, de segunda a sexta.
   sendTime                 String    @default("08:00")
   model                    String?
   /// Conversas que ficam de fora além das de departamento interno e dos
@@ -2937,8 +2937,8 @@ model ComplaintSettings {
   excludedConversationIds  String[]  @default([])
   csConversationId         String?
   financeiroConversationId String?
-  /// Dia civil ("AAAA-MM-DD") da última leitura da noite: é a trava que impede
-  /// duas leituras no mesmo dia, inclusive depois de um deploy.
+  /// Trava da última leitura diária, para um deploy não repetir: "AAAA-MM-DD"
+  /// de madrugada, ou "AAAA-MM-DD HH:MM" quando ela antecede o relatório.
   lastNightlyDate          String?
   /// Só o que foi encontrado depois de ligar o envio vira aviso.
   sendEnabledAt            DateTime?
@@ -3052,6 +3052,9 @@ model Complaint {
   handledByName    String?
   outcome          String?
   repeatCount      Int       @default(0)
+  /// Última vez em que o cliente voltou a cobrar: é o que traz a reclamação de
+  /// ontem para o relatório de hoje.
+  repeatedAt       DateTime?
   fromAudio        Boolean   @default(false)
   occurredAt       DateTime
   reviewStatus     String    @default("pending")
@@ -3079,9 +3082,9 @@ model ComplaintDelivery {
   id             String   @id @default(uuid())
   organizationId String
   area           String
-  /// "weekly" ou "alert".
+  /// "daily" (as antigas podem ser "weekly" ou "alert").
   kind           String
-  /// Semana ("AAAA-MM-DD" do início) ou id da reclamação.
+  /// Dia do relatório ("AAAA-MM-DD").
   key            String
   /// "sending", "sent", "failed" ou "blocked".
   status         String   @default("sending")

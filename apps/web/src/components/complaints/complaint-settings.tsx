@@ -4,7 +4,6 @@ import { useCallback, useEffect, useState } from "react";
 import {
   COMPLAINT_AREAS,
   COMPLAINT_AREA_LABELS,
-  WEEKDAY_LABELS,
   type ComplaintArea,
   type ComplaintExposureDto,
   type ComplaintSettingsDto,
@@ -13,6 +12,7 @@ import {
 import { Button, Card, Field, Input, MultiSelect, Spinner } from "@/components/ui";
 import { complaintsApi } from "@/lib/api";
 import { SELECT_CLASS } from "./complaint-ui";
+import { ReportPreview } from "./report-preview";
 
 /** Números, grupos, pessoas e horário do agente revisor (só administrador). */
 export function ComplaintSettings() {
@@ -105,8 +105,10 @@ export function ComplaintSettings() {
             onChange={(event) => set({ enabled: event.target.checked })}
           />
           <span>
-            Ler as conversas toda madrugada
-            <span className="block text-xs text-slate-500">A primeira leitura é na madrugada depois de ligar.</span>
+            Ler as conversas todo dia
+            <span className="block text-xs text-slate-500">
+              De madrugada, ou 10 minutos antes do relatório quando o envio está ligado.
+            </span>
           </span>
         </label>
         <Field label="Números lidos">
@@ -153,46 +155,25 @@ export function ComplaintSettings() {
             onChange={(event) => set({ sendEnabled: event.target.checked })}
           />
           <span>
-            Mandar no WhatsApp
+            Mandar o relatório no WhatsApp, de segunda a sexta
             <span className="block text-xs text-slate-500">
-              A mensagem sai pelo número que está entre parênteses no grupo escolhido.
+              O que chegar depois do horário, e no fim de semana, entra no relatório seguinte. A mensagem sai pelo número que está entre parênteses no grupo escolhido.
             </span>
           </span>
         </label>
         <div className="grid gap-4 sm:grid-cols-2">
           {target("csConversationId", "Grupo da CS")}
           {target("financeiroConversationId", "Grupo do Financeiro")}
-          <Field label="Dia do relatório">
-            <select
-              className={SELECT_CLASS}
-              value={form.reportWeekday}
-              onChange={(event) => set({ reportWeekday: Number(event.target.value) })}
-            >
-              {Object.entries(WEEKDAY_LABELS).map(([day, label]) => (
-                <option key={day} value={day}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Horário">
+          <Field label="Horário do relatório">
             <Input
               type="time"
               min="06:00"
-              max="18:59"
+              max="21:59"
               value={form.sendTime}
               onChange={(event) => set({ sendTime: event.target.value })}
             />
           </Field>
         </div>
-        <label className="flex items-center gap-2 text-sm text-slate-800">
-          <input
-            type="checkbox"
-            checked={form.heavyAlertEnabled}
-            onChange={(event) => set({ heavyAlertEnabled: event.target.checked })}
-          />
-          Avisar as reclamações pesadas na manhã seguinte
-        </label>
         {exposure.map((item) =>
           item.names.length > 0 ? (
             <p key={item.area} className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900">
@@ -203,6 +184,8 @@ export function ComplaintSettings() {
           ) : null,
         )}
       </Card>
+
+      <ReportPreview />
 
       <Card className="overflow-x-auto p-5">
         <h2 className="text-sm font-semibold text-slate-900">Quem vê e quem confere</h2>

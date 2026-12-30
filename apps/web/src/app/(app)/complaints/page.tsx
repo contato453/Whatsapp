@@ -74,7 +74,7 @@ function Complaints({ access }: { access: ComplaintAccessDto }) {
           <MessageSquareWarning className="h-5 w-5 text-brand-600" /> Reclamações
         </h1>
         <p className="mt-1 text-sm text-slate-500">
-          A inteligência artificial lê as conversas de madrugada e separa as reclamações. Confira cada uma antes de
+          A inteligência artificial lê as conversas todo dia e separa as reclamações. Confira cada uma antes de
           tratar como certa.
         </p>
 

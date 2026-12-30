@@ -69,10 +69,12 @@ const FACT_RULES: Record<ComplaintFact, string> = {
   contesta_cobranca_do_escritorio: "não concorda com um valor que o ESCRITÓRIO cobrou dele",
   disse_que_esta_sendo_prejudicado:
     "disse com todas as letras que está sendo prejudicado, que está insatisfeito com o serviço ou que não aceita o que foi feito",
+  erro_do_escritorio:
+    "o escritório errou no que fez, entregou ou orientou: nome, data, horário, cargo, endereço, texto, cálculo, cadastro ou arquivo errado, documento trocado ou informação errada. Vale mesmo que já tenha sido corrigido e que não tenha dado prejuízo. NÃO é isto: demora, falta de resposta ou documento que ainda não chegou, sem nada errado no conteúdo; dado que o próprio cliente mandou errado ou mudou depois; falha de governo, banco, cartão de transporte ou sistema de terceiros; diferença que o cliente só pediu para conferir e ninguém confirmou",
 };
 
 const FACTS = [
-  'FATOS: liste SÓ os que estão escritos na conversa. Lista vazia é o normal para demora, documento sem prazo e correção de rascunho. Nunca deduza ("poderia gerar multa" não é fato).',
+  'FATOS: liste SÓ os que estão escritos na conversa. Lista vazia é o normal para demora, falta de retorno e documento que não chegou. Nunca deduza ("poderia gerar multa" não é fato).',
   ...Object.entries(FACT_RULES).map(([fact, rule]) => `- "${fact}": ${rule};`),
 ];
 
@@ -111,7 +113,7 @@ export function buildComplaintSystemPrompt(): string {
     '    "situacao": "aberta" ou "resolvida",',
     '    "motivo": o que aconteceu, em uma frase curta, até 140 caracteres,',
     '    "trecho": trecho copiado EXATAMENTE da mensagem citada, até 250 caracteres,',
-    '    "como_foi_tratada": o que a equipe fez, até 160 caracteres, ou null se ninguém respondeu',
+    '    "como_foi_tratada": o que a equipe fez e a hora em que resolveu ou respondeu por último ("Corrigido e enviado às 15h48"), até 160 caracteres, ou null se ninguém respondeu',
     "  } ],",
     '  "atualizacoes": [ { "registro": "R1", "situacao": "aberta" ou "resolvida", "insistiu": true ou false, "como_foi_tratada": texto curto ou null } ]',
     "}",

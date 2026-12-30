@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import pino from "pino";
-import type { ComplaintDto } from "@azvchat/shared";
+import { classifyComplaint, type ComplaintDto } from "@azvchat/shared";
 import { AiProviderError, type AiChatRequest } from "../src/services/ai/provider.js";
 import { ComplaintReviewer } from "../src/services/complaints/reviewer.js";
 import { ComplaintWorker } from "../src/services/complaints/worker.js";
-import { buildHeavyAlert, buildWeeklyReport, lastReportWeek } from "../src/lib/complaints/report.js";
+import { buildDailyReport, groupByClient } from "../src/lib/complaints/report.js";
 import { parseComplaintResponse, verifiedExcerpt } from "../src/lib/complaints/response.js";
 import { MemoryPrisma } from "./helpers/memory-prisma.js";
 
@@ -27,12 +27,17 @@ const FINANCEIRO = "chip-fin";
 const IA_LINCOLN = "chip-ia";
 /** Terça-feira, 04:00 em São Paulo. */
 const MADRUGADA = new Date("2026-12-22T07:00:00Z");
-const MANHA = new Date("2026-12-22T11:05:00Z");
+/** Terça-feira em São Paulo: a leitura e, dez minutos depois, o relatório. */
+const LEITURA = new Date("2026-12-22T21:50:00Z");
+const RELATORIO = new Date("2026-12-22T22:00:00Z");
+const DIA = 86_400_000;
+const mais = (date: Date, days: number) => new Date(date.getTime() + days * DIA);
 
 const chats: AiChatRequest[] = [];
 const transcriptions: string[] = [];
 let reply: (request: AiChatRequest) => string | null;
 let check: (request: AiChatRequest) => string | null;
+let digest: () => string | null;
 
 vi.mock("../src/services/ai/credentials.js", () => ({
   resolveCredentials: async () => ({
@@ -44,8 +49,9 @@ vi.mock("../src/services/ai/credentials.js", () => ({
       chat: async (request: AiChatRequest) => {
         chats.push(request);
         const checking = String(request.messages[1]?.content).includes("Candidatas:");
+        const writing = String(request.messages[0]?.content).includes("relatório diário");
         return {
-          content: checking ? check(request) : reply(request),
+          content: writing ? digest() : checking ? check(request) : reply(request),
           toolCalls: [],
           usage: { inputTokens: 1_000, outputTokens: 200 },
           finishReason: "stop",
@@ -115,7 +121,6 @@ function deps() {
     storage: { read: async () => Buffer.from("audio") } as never,
     aiCipher: {} as never,
     audit: { record: () => undefined } as never,
-    webOrigin: "https://app.exemplo.com.br",
     provider: {
       getConnectionStatus: async () => "connected",
       sendText: async (instanceId: string, to: string, text: string) => {
@@ -172,9 +177,7 @@ function settings(over: Record<string, unknown> = {}) {
     organizationId: ORG,
     enabled: true,
     sendEnabled: false,
-    heavyAlertEnabled: true,
-    reportWeekday: 1,
-    sendTime: "08:00",
+    sendTime: "19:00",
     model: null,
     excludedConversationIds: [],
     csConversationId: null,
@@ -195,6 +198,7 @@ beforeEach(() => {
   sendFails = false;
   reply = () => NADA;
   check = () => verdict();
+  digest = () => null;
   db.seed("organization", { id: ORG, name: "Escritório" });
   for (const id of [CS, FINANCEIRO, IA_LINCOLN]) {
     db.seed("whatsAppInstance", { id, organizationId: ORG, name: id, phoneNumber: null });
@@ -474,17 +478,15 @@ describe("teste sobre período passado", () => {
   });
 });
 
-describe("envio aos grupos", () => {
+describe("relatório diário", { timeout: 20_000 }, () => {
   const enviar = {
     sendEnabled: true,
     sendEnabledAt: new Date("2026-12-10T12:00:00Z"),
-    lastNightlyDate: "2026-12-22",
     csConversationId: "quality",
     financeiroConversationId: "relatorio",
   };
 
   function registrada(area: string, over: Record<string, unknown> = {}) {
-    const at = new Date("2026-12-22T07:01:00Z");
     return db.seed("complaint", {
       organizationId: ORG,
       isTest: false,
@@ -497,23 +499,29 @@ describe("envio aos grupos", () => {
       impact: "prejuizo_ocorrido",
       situation: "aberta",
       companyKey: GRUPO,
-      companyName: "Padaria Aurora",
+      companyName: "Padaria Aurora ⇆ Contabilidade",
       complainantName: "Marcos",
       reason: "Guia vencida",
       excerpt: "a guia veio vencida",
       handledByName: null,
       outcome: null,
       repeatCount: 0,
+      repeatedAt: null,
       fromAudio: false,
-      occurredAt: new Date("2026-12-18T18:00:00Z"),
+      occurredAt: new Date("2026-12-22T15:00:00Z"),
       reviewStatus: "pending",
       reviewNote: null,
       reviewedAt: null,
       reviewedByUserId: null,
-      alertedAt: null,
-      createdAt: at,
+      createdAt: LEITURA,
       ...over,
     });
+  }
+
+  /** O dia inteiro de um relatório: a volta da leitura e a do envio. */
+  async function dia(worker: ComplaintWorker, days = 0) {
+    await worker.tick(mais(LEITURA, days));
+    await worker.tick(mais(RELATORIO, days));
   }
 
   beforeEach(() => {
@@ -524,41 +532,121 @@ describe("envio aos grupos", () => {
   it("nada sai com o envio desligado", async () => {
     settings({ ...enviar, sendEnabled: false });
     registrada("cs");
-    await new ComplaintWorker(deps()).tick(MANHA);
+    await dia(new ComplaintWorker(deps()));
     expect(sent).toHaveLength(0);
   });
 
-  it("cada área vai para o grupo dela, pelo número do grupo, uma vez só", async () => {
+  it("lê antes do relatório, mesmo num dia já lido de madrugada, e o reclamado à tarde entra", async () => {
+    settings({ ...enviar, lastNightlyDate: "2026-12-22" });
+    conversation("c1", CS);
+    message("c1", "m1", "a guia veio vencida", {
+      timestamp: new Date("2026-12-22T20:00:00Z"),
+      createdAt: new Date("2026-12-22T20:00:00Z"),
+    });
+    reply = () => complaint();
+    const worker = new ComplaintWorker(deps());
+    await worker.tick(new Date("2026-12-22T21:49:00Z"));
+    expect(db.rows("complaintRun")).toHaveLength(0);
+    await worker.tick(LEITURA);
+    expect(sent).toHaveLength(0);
+    await worker.tick(RELATORIO);
+    const cs = sent.find((item) => item.to === "quality@g.us");
+    expect(cs?.text).toContain("*Reclamações da CS:* terça, 22/12\n\n*Total:* 1 cliente, sendo 1 caso pesado e 0 leves");
+    expect(cs?.text).not.toContain("*Atenção:*");
+    expect(db.rows("complaintRun")).toHaveLength(1);
+  });
+
+  it("cada área vai para o grupo dela, pelo número do grupo, uma vez só; descartada fica fora", async () => {
     settings(enviar);
     registrada("cs");
-    registrada("financeiro");
-    registrada("cs", { severity: "leve" });
-    registrada("cs", { reviewStatus: "discarded" });
+    registrada("cs", { reviewStatus: "discarded", companyKey: "outra", companyName: "Outra" });
     const worker = new ComplaintWorker(deps());
-    await worker.tick(MANHA);
-    await worker.tick(new Date(MANHA.getTime() + 300_000));
-    const alertas = sent.filter((item) => item.text.startsWith("*Reclamação pesada"));
-    expect(alertas.map((item) => [item.instanceId, item.to])).toEqual([
+    await dia(worker);
+    await worker.tick(new Date(RELATORIO.getTime() + 60_000));
+    expect(sent.map((item) => [item.instanceId, item.to])).toEqual([
       [IA_LINCOLN, "quality@g.us"],
       [IA_LINCOLN, "relatorio@g.us"],
     ]);
-    // Terça ainda está no prazo do relatório de segunda: um por área.
-    expect(sent.filter((item) => item.text.startsWith("*Reclamações")).map((item) => item.to)).toEqual([
-      "quality@g.us",
-      "relatorio@g.us",
-    ]);
+    expect(sent[0]?.text).not.toContain("Outra");
+    // Dia sem reclamação também é notícia: silêncio pareceria defeito.
+    expect(sent[1]?.text).toContain("nenhuma reclamação encontrada");
   });
 
-  it("falha do WhatsApp é tentada de novo; envio ligado depois da hora espera a próxima semana", async () => {
-    settings({ ...enviar, sendEnabledAt: new Date("2026-12-22T00:00:00Z") });
-    registrada("cs");
+  it("não sai no fim de semana, e a segunda traz tudo desde a sexta", async () => {
+    settings({ ...enviar, financeiroConversationId: null });
+    const worker = new ComplaintWorker(deps());
+    await dia(worker, 3);
+    expect(sent).toHaveLength(1);
+    // O banco de mentira grava a hora real; o envio de sexta precisa ser sexta.
+    Object.assign(db.rows("complaintDelivery")[0] as object, { createdAt: mais(RELATORIO, 3) });
+    registrada("cs", { createdAt: mais(LEITURA, 4), occurredAt: mais(LEITURA, 3.5) });
+    await dia(worker, 4);
+    await dia(worker, 5);
+    expect(sent).toHaveLength(1);
+    await dia(worker, 6);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.text).toContain("*Período:* desde o relatório de sexta, 25/12");
+    expect(sent[1]?.text).toContain("Padaria Aurora: Guia vencida.");
+  });
+
+  it("reclamação de ontem só volta se o cliente cobrou de novo", async () => {
+    settings({ ...enviar, financeiroConversationId: null });
+    db.seed("complaintDelivery", {
+      organizationId: ORG, area: "cs", kind: "daily", key: "2026-12-21", status: "sent", attempts: 1,
+      createdAt: mais(RELATORIO, -1),
+    });
+    const ontem = { createdAt: mais(LEITURA, -1), occurredAt: mais(LEITURA, -1.2) };
+    registrada("cs", { ...ontem, companyKey: "a", companyName: "Quieta" });
+    registrada("cs", { ...ontem, companyKey: "b", companyName: "Insistente", repeatedAt: LEITURA });
+    await dia(new ComplaintWorker(deps()));
+    expect(sent[0]?.text).toContain("Insistente: Guia vencida. O cliente voltou a cobrar.");
+    expect(sent[0]?.text).not.toContain("Quieta");
+    expect(sent[0]?.text).not.toContain("*Período:*");
+  });
+
+  it("falha do WhatsApp é tentada de novo; envio ligado depois da hora espera o próximo dia", async () => {
+    const row = settings({ ...enviar, financeiroConversationId: null });
     sendFails = true;
     const worker = new ComplaintWorker(deps());
-    await worker.tick(MANHA);
+    await dia(worker);
     expect(sent).toHaveLength(0);
     sendFails = false;
-    await worker.tick(new Date(MANHA.getTime() + 300_000));
-    expect(sent.map((item) => item.text.split("\n")[0])).toEqual(["*Reclamação pesada: CS*"]);
+    await worker.tick(new Date(RELATORIO.getTime() + 60_000));
+    expect(sent).toHaveLength(1);
+    Object.assign(row, { sendEnabledAt: new Date(mais(RELATORIO, 1).getTime() + 1_000) });
+    await dia(worker, 1);
+    await worker.tick(new Date(mais(RELATORIO, 1).getTime() + 60_000));
+    expect(sent).toHaveLength(1);
+  });
+
+  it("IA fora do ar: tenta a leitura três vezes e o relatório avisa que ficou incompleto", async () => {
+    settings({ ...enviar, financeiroConversationId: null });
+    conversation("c1", CS);
+    const at = new Date("2026-12-22T15:00:00Z");
+    message("c1", "m1", "a guia veio vencida", { timestamp: at, createdAt: at });
+    reply = () => {
+      throw new AiProviderError("invalid_api_key", "chave recusada");
+    };
+    const worker = new ComplaintWorker(deps());
+    for (let minute = 0; minute <= 10; minute += 1) await worker.tick(new Date(LEITURA.getTime() + minute * 60_000));
+    expect(db.rows("complaintRun")).toHaveLength(3);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.text).toContain("*Atenção:*");
+  });
+
+  it("vários registros do mesmo cliente viram um texto; sem a IA, nenhum some", async () => {
+    settings({ ...enviar, financeiroConversationId: null });
+    registrada("cs", { reason: "Rescisão com dias a mais" });
+    registrada("cs", { reason: "Faltou o recálculo", severity: "leve", impact: "incomodo", outcome: "Enviado às 15h48" });
+    digest = () => JSON.stringify({ clientes: [{ cliente: "E1", texto: "Rescisão com dias a mais — sem retorno. O recálculo que faltava foi enviado às 15h48." }] });
+    await dia(new ComplaintWorker(deps()));
+    expect(sent[0]?.text).toContain("*Total:* 1 cliente, sendo 1 caso pesado e 0 leves");
+    expect(sent[0]?.text).toContain("1. Padaria Aurora: Rescisão com dias a mais, sem retorno. O recálculo que faltava foi enviado às 15h48.");
+
+    db.rows("complaintDelivery").length = 0;
+    digest = () => "Claro! Aqui está.";
+    await new ComplaintWorker(deps()).tick(new Date(RELATORIO.getTime() + 60_000));
+    expect(sent[1]?.text).toContain("Rescisão com dias a mais. Faltou o recálculo. Enviado às 15h48.");
   });
 
   it("não manda o Financeiro para um grupo que a gerente da CS lê no AZVCHAT", async () => {
@@ -566,29 +654,29 @@ describe("envio aos grupos", () => {
     db.seed("user", { id: "gerente", organizationId: ORG, name: "Gerente", role: "manager", status: "active" });
     db.seed("userWhatsAppInstance", { userId: "gerente", whatsappInstanceId: IA_LINCOLN });
     db.seed("complaintViewer", { settingsId: row.id, userId: "gerente", areas: ["cs"], reviewAreas: ["cs"] });
-    registrada("cs");
     registrada("financeiro");
-    await new ComplaintWorker(deps()).tick(MANHA);
-    expect(new Set(sent.map((item) => item.to))).toEqual(new Set(["quality@g.us"]));
+    await dia(new ComplaintWorker(deps()));
+    expect(sent.map((item) => item.to)).toEqual(["quality@g.us"]);
   });
 });
 
 describe("mensagens", () => {
-  const item = (over: Partial<ComplaintDto> = {}): ComplaintDto => ({
+  const item = (over: Partial<ComplaintDto> & { companyKey?: string } = {}) => ({
     id: "1",
-    area: "cs",
+    area: "cs" as const,
     areaUncertain: false,
-    severity: "pesada",
-    impact: "prejuizo_ocorrido",
-    situation: "aberta",
-    reviewStatus: "pending",
+    severity: "pesada" as const,
+    impact: "prejuizo_ocorrido" as const,
+    situation: "aberta" as const,
+    reviewStatus: "pending" as const,
     reviewNote: null,
     reviewedByName: null,
     reviewedAt: null,
-    companyName: "Padaria Aurora",
+    companyKey: "a",
+    companyName: "Padaria Aurora ⇆ Contabilidade",
     complainantName: "Marcos",
-    reason: "Multa de R$ 1.250,00 por guia vencida",
-    excerpt: "me liga no (21) 98888-7777",
+    reason: "Multa de R$ 1.250,00 por guia vencida, ligar no (21) 98888-7777",
+    excerpt: "cadê?",
     handledByName: null,
     outcome: null,
     repeatCount: 0,
@@ -599,20 +687,37 @@ describe("mensagens", () => {
     ...over,
   });
 
-  it("aviso: rótulo em negrito, linha em branco entre campos, sem valor nem telefone", () => {
-    const text = buildHeavyAlert(item(), "https://app/inbox/c1");
-    expect(text.split("\n\n").every((field) => field.startsWith("*"))).toBe(true);
-    expect(text).not.toContain("1.250");
-    expect(text).not.toContain("98888");
+  it("descreve TODOS os clientes, por gravidade e situação, com linha em branco e sem dado sensível", () => {
+    const text = buildDailyReport({
+      area: "cs",
+      day: { year: 2026, month: 12, day: 28 },
+      since: null,
+      groups: groupByClient([
+        item(),
+        // Uma pesada resolvida e uma leve em aberto: o cliente é pesado e em aberto.
+        item({ id: "2", companyKey: "b", companyName: "Deck", situation: "resolvida" }),
+        item({ id: "3", companyKey: "b", companyName: "Deck", severity: "leve", impact: "incomodo" }),
+        item({ id: "4", companyKey: "c", companyName: "EJC", severity: "leve", impact: "incomodo", situation: "resolvida", reason: "Relatório não chegou", outcome: "Enviado às 11h34" }),
+      ]),
+      descriptions: new Map(),
+      incomplete: false,
+    });
+    expect(text.split("\n\n").slice(0, 4)).toEqual([
+      "*Reclamações da CS:* segunda, 28/12",
+      "*Total:* 3 clientes, sendo 2 casos pesados e 1 leve",
+      "*Em aberto:* 2",
+      "*Pesadas, em aberto:*",
+    ]);
+    expect(text).toContain("2. Deck:");
+    expect(text).toContain("*Leves, resolvidas:*\n\n1. EJC: Relatório não chegou. Enviado às 11h34.");
+    expect(text).not.toContain("*Leves, em aberto:*");
+    expect(text).not.toMatch(/1\.250|98888|⇆/);
   });
 
-  it("relatório sem reclamação diz isso, e avisa quando a leitura ficou incompleta", () => {
-    const week = lastReportWeek(MANHA, "America/Sao_Paulo", 1);
-    expect(week.label).toBe("14/12 a 20/12");
-    const empty = { total: 0, heavy: 0, light: 0, open: 0, confirmed: 0, top: [], companies: [] };
-    const text = buildWeeklyReport({ area: "cs", week, summary: empty, incomplete: true, link: null });
-    expect(text).toContain("nenhuma reclamação encontrada");
-    expect(text).toContain("*Atenção:*");
+  it("erro do escritório é sempre pesada, mesmo corrigido e sem prejuízo", () => {
+    expect(classifyComplaint(["erro_do_escritorio"])).toEqual({ severity: "pesada", impact: "erro_escritorio" });
+    expect(classifyComplaint(["erro_do_escritorio", "valor_errado"]).impact).toBe("risco_prejuizo");
+    expect(classifyComplaint([]).severity).toBe("leve");
   });
 
   it("resposta fora do formato é recusada e trecho inventado não vira citação", () => {
