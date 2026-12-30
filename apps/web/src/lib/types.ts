@@ -155,7 +155,18 @@ export interface IntegrationTokenDto {
   /** Nula com funil = a primeira etapa do funil. */
   crmStageId: string | null;
   crmStageName: string | null;
+  /** Preenchido = o token só manda PDF, e só neste grupo. */
+  documentConversationId: string | null;
+  documentGroupName: string | null;
   createdAt: string;
+}
+
+/** Grupo que pode receber PDF de um token. */
+export interface IntegrationTokenGroupDto {
+  id: string;
+  title: string;
+  whatsappInstanceId: string;
+  instanceName: string;
 }
 
 export interface DepartmentDto {

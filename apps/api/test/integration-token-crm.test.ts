@@ -23,6 +23,8 @@ const PIPE_A = "22222222-2222-4222-8222-222222222222";
 const STAGE_A1 = "33333333-3333-4333-8333-333333333333";
 const STAGE_A2 = "44444444-4444-4444-8444-444444444444";
 const PIPE_B = "55555555-5555-4555-8555-555555555555";
+const CHIP = "88888888-8888-4888-8888-888888888888";
+const GROUP = "99999999-9999-4999-8999-999999999999";
 const STAGE_B1 = "66666666-6666-4666-8666-666666666666";
 
 interface TokenRow {
@@ -36,6 +38,7 @@ interface TokenRow {
   usageCount: number;
   crmPipelineId: string | null;
   crmStageId: string | null;
+  documentConversationId: string | null;
   createdAt: Date;
 }
 
@@ -69,6 +72,7 @@ beforeEach(async () => {
     usageCount: 0,
     crmPipelineId: null,
     crmStageId: null,
+    documentConversationId: null,
     createdAt: new Date("2026-10-01T12:00:00Z"),
   };
   const withNames = () => {
@@ -89,6 +93,20 @@ beforeEach(async () => {
         row = { ...row, ...data };
         return withNames();
       },
+      create: async ({ data }: { data: Partial<TokenRow> }) => {
+        row = { ...row, ...data };
+        return { ...withNames(), documentConversation: { title: "Olivia", customTitle: null } };
+      },
+    },
+    whatsAppInstance: { findFirst: async () => ({ id: CHIP }) },
+    conversation: {
+      findFirst: async ({ where }: { where: Record<string, unknown> }) =>
+        where.id === GROUP &&
+        where.organizationId === ORG &&
+        where.type === "group" &&
+        where.whatsappInstanceId === CHIP
+          ? { id: GROUP }
+          : null,
     },
     crmPipeline: {
       findFirst: async ({ where }: { where: { id: string; organizationId: string } }) => {
@@ -177,5 +195,35 @@ describe("PATCH /integration-tokens/:id — destino no CRM", () => {
     const res = await patch({ crmPipelineId: PIPE_A }, SUPERVISOR);
     expect(res.statusCode).toBe(403);
     expect(row.crmPipelineId).toBeNull();
+  });
+});
+
+describe("POST /integration-tokens — token que só manda PDF num grupo", () => {
+  const create = (body: Record<string, unknown>, user: AuthTokenPayload = ADMIN) =>
+    app.inject({
+      method: "POST",
+      url: "/integration-tokens",
+      headers: { authorization: `Bearer ${sign(user)}` },
+      payload: { name: "PDFs do dia", whatsappInstanceId: CHIP, documentConversationId: GROUP, ...body },
+    });
+
+  it("nasce preso ao grupo e devolve o nome dele, sem token em claro na auditoria", async () => {
+    const res = await create({});
+    expect(res.statusCode).toBe(201);
+    expect(res.json().integrationToken).toMatchObject({ documentConversationId: GROUP, documentGroupName: "Olivia" });
+    expect(JSON.stringify(audits)).toContain(GROUP);
+    expect(JSON.stringify(audits)).not.toContain(res.json().token);
+  });
+
+  it("grupo de outro número é 404, e com funil do CRM é 422", async () => {
+    expect((await create({ whatsappInstanceId: TOKEN_ID })).statusCode).toBe(404);
+    expect((await create({ crmPipelineId: PIPE_A })).json().error).toBe("grupo_sem_crm");
+    expect(audits).toHaveLength(0);
+  });
+
+  it("depois de criado não ganha funil, e só admin cria", async () => {
+    await create({});
+    expect((await patch({ crmPipelineId: PIPE_A })).json().error).toBe("grupo_sem_crm");
+    expect((await create({}, SUPERVISOR)).statusCode).toBe(403);
   });
 });

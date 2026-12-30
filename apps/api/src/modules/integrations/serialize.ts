@@ -26,6 +26,9 @@ export interface IntegrationTokenDto {
   /** Nula com funil = a primeira etapa do funil. */
   crmStageId: string | null;
   crmStageName: string | null;
+  /** Preenchido = o token só manda PDF, e só neste grupo. */
+  documentConversationId: string | null;
+  documentGroupName: string | null;
   createdAt: string;
 }
 
@@ -39,6 +42,7 @@ export function serializeIntegrationToken(
     instance?: { name: string } | null;
     crmPipeline?: { name: string } | null;
     crmStage?: { name: string } | null;
+    documentConversation?: { title: string; customTitle: string | null } | null;
   },
 ): IntegrationTokenDto {
   return {
@@ -54,6 +58,8 @@ export function serializeIntegrationToken(
     crmPipelineName: token.crmPipeline?.name ?? null,
     crmStageId: token.crmStageId,
     crmStageName: token.crmStage?.name ?? null,
+    documentConversationId: token.documentConversationId,
+    documentGroupName: token.documentConversation?.customTitle ?? token.documentConversation?.title ?? null,
     createdAt: token.createdAt.toISOString(),
   };
 }

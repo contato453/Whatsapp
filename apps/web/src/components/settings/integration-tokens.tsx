@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, Copy, KanbanSquare, KeyRound, Plus, Trash2 } from "lucide-react";
+import { Check, Copy, FileText, KanbanSquare, KeyRound, Plus, Trash2 } from "lucide-react";
 import type { CrmPipelineDirectoryResponse } from "@azvchat/shared";
 import { API_URL, ApiError, api, crmApi, integrationTokensApi } from "@/lib/api";
-import type { InstanceDto, IntegrationTokenDto } from "@/lib/types";
+import type { InstanceDto, IntegrationTokenDto, IntegrationTokenGroupDto } from "@/lib/types";
 import { Badge, Button, Card, Field, Input, Modal, Spinner } from "@/components/ui";
 
 /**
@@ -23,6 +23,20 @@ function exemploChamada(): string {
     `  -H "Authorization: Bearer SEU_TOKEN" \\`,
     `  -H "Content-Type: application/json" \\`,
     `  -d '{"telefone":"5511999998888","mensagem":"Sua reunião foi confirmada.","nome":"Maria Souza"}'`,
+  ].join("\n");
+}
+
+const DOCUMENT_ENDPOINT = `${API_URL}/integrations/group-documents`;
+
+/** Chamada do token de grupo: o grupo não vai nela, está no próprio token. */
+function exemploDocumento(): string {
+  return [
+    `curl -X POST "${DOCUMENT_ENDPOINT}" \\`,
+    `  -H "Authorization: Bearer SEU_TOKEN" \\`,
+    `  -F "arquivo=@relatorio.pdf;type=application/pdf" \\`,
+    `  -F "nome=Relatório 31-12-2026.pdf" \\`,
+    `  -F "legenda=Relatório do dia" \\`,
+    `  -F "chave=relatorio-2026-12-31"`,
   ].join("\n");
 }
 
@@ -111,6 +125,10 @@ export function IntegrationTokensCard() {
   const [name, setName] = useState("");
   const [instanceId, setInstanceId] = useState("");
   const [crmTarget, setCrmTarget] = useState<CrmTarget>({ pipelineId: "", stageId: "" });
+  // "group" = o token só manda PDF num grupo; o número vem junto com o grupo.
+  const [kind, setKind] = useState<"phone" | "group">("phone");
+  const [groups, setGroups] = useState<IntegrationTokenGroupDto[]>([]);
+  const [groupId, setGroupId] = useState("");
   const [creating, setCreating] = useState(false);
   // Diretório de funis: nulo enquanto carrega (ou se falhou) — os seletores
   // ficam desabilitados, mas criar token sem CRM continua possível.
@@ -131,7 +149,8 @@ export function IntegrationTokensCard() {
         ]);
         setTokens(tokenList);
         setInstances(instanceData.instances);
-        // O diretório é acessório: falhar aqui não pode esconder os tokens.
+        // Diretório e grupos são acessórios: falhar aqui não pode esconder os tokens.
+        setGroups(await integrationTokensApi.groups().catch(() => []));
         setDirectory(await crmApi.pipelinesDirectory().catch(() => null));
       } catch (err) {
         setError(err instanceof ApiError ? err.message : "Não foi possível carregar os tokens");
@@ -142,20 +161,24 @@ export function IntegrationTokensCard() {
   }, []);
 
   async function create() {
-    if (!name.trim() || !instanceId) return;
+    const group = kind === "group" ? groups.find((item) => item.id === groupId) : undefined;
+    const senderId = kind === "group" ? group?.whatsappInstanceId : instanceId;
+    if (!name.trim() || !senderId) return;
     setCreating(true);
     setError(null);
     try {
       const result = await integrationTokensApi.create({
         name: name.trim(),
-        whatsappInstanceId: instanceId,
-        crmPipelineId: crmTarget.pipelineId || null,
-        crmStageId: crmTarget.stageId || null,
+        whatsappInstanceId: senderId,
+        crmPipelineId: group ? null : crmTarget.pipelineId || null,
+        crmStageId: group ? null : crmTarget.stageId || null,
+        documentConversationId: group?.id ?? null,
       });
       setTokens((prev) => [result.integrationToken, ...prev]);
       setFreshToken(result.token);
       setName("");
       setInstanceId("");
+      setGroupId("");
       setCrmTarget({ pipelineId: "", stageId: "" });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Não foi possível criar o token");
@@ -206,7 +229,8 @@ export function IntegrationTokensCard() {
         <p className="mt-1 text-xs text-slate-400">
           Para um sistema externo (ex.: seu agendador) enviar uma mensagem pelo WhatsApp do
           escritório. Cada token envia por um único número e pode, além da mensagem, colocar o
-          contato numa etapa do funil do CRM.
+          contato numa etapa do funil do CRM. O token de grupo só manda PDF, e só no grupo
+          escolhido.
         </p>
       </div>
 
@@ -235,23 +259,55 @@ export function IntegrationTokensCard() {
             onChange={(event) => setName(event.target.value)}
           />
         </Field>
-        <Field label="Número que envia">
+        <Field label="O que este token faz">
           <select
-            value={instanceId}
-            onChange={(event) => setInstanceId(event.target.value)}
-            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-1 focus:ring-brand-600"
+            value={kind}
+            onChange={(event) => setKind(event.target.value as "phone" | "group")}
+            className={SELECT_CLASS}
           >
-            <option value="">Selecione um número…</option>
-            {instances.map((instance) => (
-              <option key={instance.id} value={instance.id}>
-                {instance.name}
-                {instance.phoneNumber ? ` (${instance.phoneNumber})` : ""}
-              </option>
-            ))}
+            <option value="phone">Envia mensagem para um telefone</option>
+            <option value="group">Envia PDF num grupo, e só nele</option>
           </select>
         </Field>
-        <CrmTargetFields directory={directory} value={crmTarget} onChange={setCrmTarget} />
-        <Button disabled={creating || !name.trim() || !instanceId} onClick={() => void create()}>
+        {kind === "group" ? (
+          <Field label="Grupo que recebe (o número é o do grupo)">
+            <select
+              value={groupId}
+              onChange={(event) => setGroupId(event.target.value)}
+              className={SELECT_CLASS}
+            >
+              <option value="">Selecione um grupo…</option>
+              {groups.map((group) => (
+                <option key={group.id} value={group.id}>
+                  {group.title} ({group.instanceName})
+                </option>
+              ))}
+            </select>
+          </Field>
+        ) : (
+          <>
+            <Field label="Número que envia">
+              <select
+                value={instanceId}
+                onChange={(event) => setInstanceId(event.target.value)}
+                className={SELECT_CLASS}
+              >
+                <option value="">Selecione um número…</option>
+                {instances.map((instance) => (
+                  <option key={instance.id} value={instance.id}>
+                    {instance.name}
+                    {instance.phoneNumber ? ` (${instance.phoneNumber})` : ""}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <CrmTargetFields directory={directory} value={crmTarget} onChange={setCrmTarget} />
+          </>
+        )}
+        <Button
+          disabled={creating || !name.trim() || !(kind === "group" ? groupId : instanceId)}
+          onClick={() => void create()}
+        >
           <Plus className="h-4 w-4" /> Gerar token
         </Button>
       </div>
@@ -293,12 +349,20 @@ export function IntegrationTokensCard() {
                 {crmTargetLabel(token) && (
                   <p className="mt-0.5 truncate text-xs text-slate-500">{crmTargetLabel(token)}</p>
                 )}
+                {token.documentConversationId && (
+                  <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-500">
+                    <FileText className="h-3 w-3 shrink-0" />
+                    <span className="truncate">Só PDF no grupo {token.documentGroupName}</span>
+                  </p>
+                )}
               </div>
               {token.active && (
                 <>
-                  <Button size="sm" variant="outline" onClick={() => openEdit(token)}>
-                    <KanbanSquare className="h-3.5 w-3.5" /> CRM
-                  </Button>
+                  {!token.documentConversationId && (
+                    <Button size="sm" variant="outline" onClick={() => openEdit(token)}>
+                      <KanbanSquare className="h-3.5 w-3.5" /> CRM
+                    </Button>
+                  )}
                   <Button size="sm" variant="outline" onClick={() => void revoke(token)}>
                     <Trash2 className="h-3.5 w-3.5" /> Revogar
                   </Button>
@@ -332,6 +396,18 @@ export function IntegrationTokensCard() {
             <CopyButton value={exemploChamada()} dark />
           </div>
         </div>
+        <p className="text-xs font-medium text-slate-600">Exemplo do token de grupo (PDF até 10 MB)</p>
+        <div className="relative">
+          <pre className="overflow-x-auto rounded bg-slate-900 p-3 text-[11px] leading-relaxed text-slate-100">
+            <code>{exemploDocumento()}</code>
+          </pre>
+          <div className="absolute right-2 top-2">
+            <CopyButton value={exemploDocumento()} dark />
+          </div>
+        </div>
+        <p className="text-xs text-slate-400">
+          Repetir a mesma <span className="font-mono">chave</span> não manda o PDF de novo.
+        </p>
       </div>
 
       <Modal

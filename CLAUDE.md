@@ -636,6 +636,9 @@ GET    /integration-tokens   (admin; tokens da API de integração — nunca o t
 POST   /integration-tokens   (admin; cria e devolve o token em claro UMA vez)
 POST   /integration-tokens/:id/revoke   (admin; desativa, nunca apaga — histórico fica)
 PATCH  /integration-tokens/:id          (admin; nome e destino no CRM — o número não muda)
+GET    /integration-tokens/groups       (admin; grupos para o token que só manda PDF)
+POST   /integrations/group-documents    (token de grupo; PDF em multipart, ver a seção 17)
+       campos: arquivo, chave, nome?, legenda? (a mesma `chave` nunca manda duas vezes)
 POST   /integrations/messages           (token de máquina, NÃO sessão; ver a seção 17)
        { telefone, mensagem, idempotencyKey?, instanceId?, nome?, funilId?, etapaId? }
        (envia por sistema externo pela instância do token; telefone normalizado
@@ -3178,6 +3181,30 @@ qualquer outra, e o endpoint **não expõe leitura** de conversa/mensagem/contat
 `integration_token.revoked` e
 `message.sent.integration` (com token, instância, conversa e resultado — nunca
 conteúdo nem token em claro).
+
+**PDF NUM GRUPO DA EQUIPE** (`POST /integrations/group-documents`,
+`modules/integrations/group-document.ts`, migration `20261230190000_group_document_token`).
+Para as rotinas diárias do escritório, que geram o PDF fora daqui. O MESMO
+`IntegrationToken`, com `documentConversationId` preenchido (Configurações → Tokens de
+integração → "Envia PDF num grupo, e só nele"). Regras:
+- **o grupo é do token, nunca da chamada**, e escolher o grupo escolhe o número (o mesmo
+  grupo pode existir em dois chips), como no relatório de reclamações. Esse token recebe
+  403 em `/integrations/messages`, e o token comum recebe 403 aqui. A chave estrangeira é
+  `CASCADE`, e não `SET NULL`: a coluna nula viraria um token que escreve para qualquer
+  telefone;
+- **uma `chave`, um envio**, por grupo e para sempre (`GroupDocumentDelivery`, única por
+  `(conversationId, key)`), com a linha gravada ANTES de mandar. Repetir devolve 200 com
+  `idempotent: true`;
+- **só se repete o que com certeza não saiu.** `isDefinitelyNotSent`
+  (`packages/whatsapp/src/send-errors.ts`) separa recusa (`failed`, a mesma chave serve) de
+  tempo esgotado ou queda no meio (`uncertain`, 409 `envio_incerto`). Processo que morreu no
+  meio do envio cai no segundo caso depois de 5 minutos;
+- número desconectado responde 409 `instance_offline` SEM gravar nada: não há fila, quem
+  chama tenta de novo com a mesma chave;
+- só PDF, conferido pelos bytes, até 10 MB. O envio é o `postGroupNotice` de sempre, então
+  o PDF fica na conversa do grupo e **quem tem aquele número e departamento o abre pela
+  Inbox**, mesmo fora do grupo no WhatsApp.
+Auditoria `group_document.sent` (chave e tamanho, nunca a legenda).
 
 ---
 
