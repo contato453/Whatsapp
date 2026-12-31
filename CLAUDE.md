@@ -5325,7 +5325,11 @@ material, prompt, resposta, máscara, mensagens e acesso em `lib/complaints/`; r
   um dia anterior só volta se o cliente cobrou de novo (`Complaint.repeatedAt`).
 - **O relatório conta CLIENTES, não registros** (`groupByClient`): uma pesada torna o cliente
   pesado, uma em aberto o deixa em aberto. TODOS são descritos, leves inclusive, em quatro blocos.
-  Cliente com mais de um registro passa por UMA chamada de IA que junta os assuntos
+  O nome é o da EMPRESA (`nameCompanies`, pelo grupo com a mesma
+  empresa vinculada), mesmo quando a queixa veio da conversa particular da pessoa. **Cliente PREMIUM sai marcado e na
+  frente** (pedido do Lincoln, 31/12/2026; `markPlans`): o plano é perguntado ao Azevedo-OS na hora
+  (`GET /company-plans?ids=`, só o nome do plano, nunca valor), e quem não deu para conferir é
+  nomeado no texto, em vez de passar por "outro plano". Cliente com mais de um registro passa por UMA chamada de IA que junta os assuntos
   (`describeClients`); sem IA, vale o texto direto dos registros, e nenhum some.
 - **Quem é da equipe sai de `lib/complaints/team.ts`**: telefone, nome do cadastro (inativos
   também), assinatura "*Nome:*" e as PESSOAS marcadas em "Conversas da equipe". Em grupo o

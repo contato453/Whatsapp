@@ -91,6 +91,7 @@ function fakeAzevedoOs(overrides: Partial<AzevedoOsClient> = {}): AzevedoOsClien
       gravado.chamadasAoPortal += 1;
       return { ids: [EMPRESA_A, EMPRESA_B], truncated: false };
     },
+    companyPlans: async () => new Map(),
     requestLinkTypes: async () => [],
     companyWebUrl: () => null,
     searchCompanyDrive: async () => ({ files: [], truncated: false, folderConfigured: false }),

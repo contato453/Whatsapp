@@ -127,6 +127,7 @@ beforeEach(async () => {
     audit: { record: () => undefined },
     storage: {},
     aiCipher: {},
+    azevedoOs: { enabled: false },
   } as unknown as AppDeps);
   await app.ready();
 });

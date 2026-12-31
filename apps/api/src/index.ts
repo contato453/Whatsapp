@@ -261,6 +261,7 @@ async function main(): Promise<void> {
     storage,
     audit,
     aiCipher,
+    azevedoOs,
   });
   complaintWorker.start();
 

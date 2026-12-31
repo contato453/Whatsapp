@@ -554,6 +554,21 @@ const rawDriveSearchSchema = z.object({
   folderConfigured: z.boolean().optional(),
 });
 
+export interface AzevedoOsPlan {
+  /** Código estável (`premium`), o único comparado em código. Plano novo pode não ter. */
+  code: string | null;
+  label: string;
+}
+
+const rawPlansSchema = z.object({
+  data: z.array(
+    z.object({ id: idSchema, plan: z.string().trim().nullish(), planLabel: z.string().trim().min(1).nullish() }),
+  ),
+});
+
+/** Cabe no endereço, e é o teto que o Azevedo-OS aceita por consulta. */
+const PLANS_PER_CALL = 100;
+
 export interface AzevedoOsClient {
   /** Falso quando falta URL ou token: a tela avisa em vez de tentar. */
   readonly enabled: boolean;
@@ -571,6 +586,8 @@ export interface AzevedoOsClient {
   companyFacets(): Promise<AzevedoOsCompanyFacets>;
   /** Ids das empresas que batem com o critério — só os ids. */
   companyIds(criteria: AzevedoOsCompanyCriteria): Promise<AzevedoOsCompanyIds>;
+  /** Plano contratado de cada empresa (só o nome, nunca valor). Fora do mapa = desconhecido. */
+  companyPlans(ids: string[]): Promise<Map<string, AzevedoOsPlan>>;
   /** Tipos de link de solicitação que uma empresa pode ter (catálogo, sem URL). */
   requestLinkTypes(): Promise<AzevedoOsRequestLinkType[]>;
   /** Endereço da empresa no Azevedo-OS; `null` quando não configurado. */
@@ -732,6 +749,25 @@ export function createAzevedoOsClient(options: AzevedoOsClientOptions): AzevedoO
       if (Array.isArray(parsed.data)) return { ids: parsed.data, truncated: false };
       const ids = "data" in parsed.data ? parsed.data.data : parsed.data.ids;
       return { ids, truncated: parsed.data.truncated === true };
+    },
+
+    async companyPlans(ids) {
+      const plans = new Map<string, AzevedoOsPlan>();
+      const unique = [...new Set(ids)];
+      for (let start = 0; start < unique.length; start += PLANS_PER_CALL) {
+        const slice = unique.slice(start, start + PLANS_PER_CALL);
+        const payload = await call(`/company-plans?${new URLSearchParams({ ids: slice.join(",") }).toString()}`);
+        const parsed = rawPlansSchema.safeParse(payload);
+        if (!parsed.success) {
+          logger.warn({ event: "azevedo_os_unexpected_payload", path: "/company-plans" });
+          throw new AzevedoOsError("invalid_response");
+        }
+        for (const item of parsed.data.data) {
+          if (item.planLabel) plans.set(item.id, { code: item.plan || null, label: item.planLabel });
+        }
+      }
+      if (unique.length > 0) markSuccess();
+      return plans;
     },
 
     async requestLinkTypes() {

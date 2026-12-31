@@ -119,6 +119,7 @@ function fakeAzevedoOs(): AzevedoOsClient {
       payroll: { options: [], noneCount: 0 },
     }),
     companyIds: async () => ({ ids: [], truncated: false }),
+    companyPlans: async () => new Map(),
     requestLinkTypes: async () => [],
     companyWebUrl: () => null,
     searchCompanyDrive: async () => ({ files: [], truncated: false, folderConfigured: false }),

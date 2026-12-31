@@ -1,13 +1,14 @@
 import type { Prisma, PrismaClient } from "@azvchat/database";
-import { currentAiModel, estimateCostMicros, type ComplaintArea } from "@azvchat/shared";
+import { AZEVEDO_OS_SOURCE, currentAiModel, estimateCostMicros, type ComplaintArea } from "@azvchat/shared";
 import type { Logger } from "pino";
 import { z } from "zod";
 import type { SecretCipher } from "../../lib/ai-secrets.js";
 import { whatsappSafe } from "../../lib/complaints/masking.js";
-import { buildDailyReport, groupByClient, type ClientGroup } from "../../lib/complaints/report.js";
+import { buildDailyReport, clientName, groupByClient, isClientGroupTitle, type ClientGroup } from "../../lib/complaints/report.js";
 import { parseJson } from "../../lib/complaints/response.js";
 import { complaintInclude, serializeComplaint } from "../../lib/complaints/serialize.js";
 import type { CivilDate } from "../../modules/dashboard/metrics.js";
+import type { AzevedoOsClient } from "../azevedo-os-client.js";
 import { loadAiSettings, loadBudgetState } from "../ai/budget.js";
 import { resolveCredentials } from "../ai/credentials.js";
 import { AiProviderError } from "../ai/provider.js";
@@ -20,6 +21,7 @@ export interface DailyReportDeps {
   prisma: PrismaClient;
   logger: Logger;
   aiCipher: SecretCipher;
+  azevedoOs: Pick<AzevedoOsClient, "enabled" | "companyPlans">;
 }
 
 const DESCRIPTION_MAX = 380;
@@ -57,8 +59,62 @@ export async function composeDailyReport(
       repeated: row.repeatedAt != null && row.repeatedAt >= input.from,
     })),
   );
+  await nameCompanies(deps.prisma, input.organizationId, groups);
+  await markPlans(deps, groups);
   const descriptions = await describeClients(deps, input.organizationId, groups);
   return buildDailyReport({ ...input, groups, descriptions });
+}
+
+/**
+ * O NOME É O DA EMPRESA, e não o da pessoa que escreveu: quem reclama na
+ * conversa particular saía como "Elenice Carius", e quem lê não sabe que é a WI
+ * Master. O vínculo do Azevedo-OS leva da pessoa ao grupo da empresa, sem
+ * depender do portal no ar. Sem vínculo ou sem grupo, fica o nome da conversa.
+ */
+async function nameCompanies(prisma: PrismaClient, organizationId: string, groups: ClientGroup[]): Promise<void> {
+  const pending = new Map<string, ClientGroup>();
+  for (const group of groups) {
+    const own = group.items.find((item) => isClientGroupTitle(item.companyName));
+    if (own) group.name = clientName(own.companyName);
+    else if (group.key.startsWith("os:")) pending.set(group.key.slice(3), group);
+  }
+  if (pending.size === 0) return;
+  const rows = await prisma.conversation.findMany({
+    where: {
+      organizationId,
+      type: "group",
+      externalSource: AZEVEDO_OS_SOURCE,
+      externalReference: { in: [...pending.keys()] },
+    },
+    orderBy: { lastMessageAt: { sort: "desc", nulls: "last" } },
+    select: { externalReference: true, title: true, customTitle: true },
+  });
+  for (const row of rows) {
+    const title = row.customTitle ?? row.title ?? "";
+    const group = pending.get(row.externalReference ?? "");
+    if (!group || !isClientGroupTitle(title)) continue;
+    group.name = clientName(title);
+    // O primeiro é o grupo com a mensagem mais recente.
+    pending.delete(row.externalReference ?? "");
+  }
+}
+
+/**
+ * O plano mora no Azevedo-OS e é perguntado na hora, nunca copiado para cá. O
+ * portal mudo não segura o relatório: ele sai dizendo que não deu para conferir.
+ */
+async function markPlans(deps: DailyReportDeps, groups: ClientGroup[]): Promise<void> {
+  const linked = groups.filter((group) => group.key.startsWith("os:"));
+  if (!deps.azevedoOs.enabled || linked.length === 0) return;
+  try {
+    const plans = await deps.azevedoOs.companyPlans(linked.map((group) => group.key.slice(3)));
+    for (const group of linked) {
+      const plan = plans.get(group.key.slice(3));
+      if (plan) group.plan = plan.code === "premium" ? "premium" : "outro";
+    }
+  } catch (err) {
+    deps.logger.warn({ event: "complaint_report_plans_failed", error: String(err), clients: linked.length });
+  }
 }
 
 const SYSTEM_PROMPT = [
