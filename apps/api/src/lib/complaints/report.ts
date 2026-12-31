@@ -34,6 +34,8 @@ export interface ClientGroup {
   situation: ComplaintSituation;
   /** Da mais grave para a mais leve. */
   items: ReportItem[];
+  /** O plano contratado no Azevedo-OS. Ausente = não deu para saber. */
+  plan?: "premium" | "outro";
 }
 
 /** O grupo do cliente se chama "Cliente ⇆ Contabilidade", com variações no fim. */
@@ -82,6 +84,21 @@ export function plainDescription(group: ClientGroup): string {
   return parts.join(" ");
 }
 
+/**
+ * QUEM É PREMIUM, pedido do dono em 31/12/2026. Quem não deu para conferir é
+ * nomeado: chamá-lo de "outro plano" esconderia um Premium sem vínculo.
+ */
+function premiumField(groups: ClientGroup[]): string {
+  const names = (list: ClientGroup[]) => list.map((group) => group.name).join(", ");
+  const premium = groups.filter((group) => group.plan === "premium");
+  const unknown = groups.filter((group) => !group.plan);
+  if (unknown.length === groups.length) return "*Premium:* não consegui conferir os planos";
+  return [
+    `*Premium:* ${premium.length > 0 ? `${premium.length} (${names(premium)})` : "nenhum"}`,
+    ...(unknown.length > 0 ? [`Plano não conferido: ${names(unknown)}`] : []),
+  ].join(". ");
+}
+
 export function buildDailyReport(input: {
   area: ComplaintArea;
   day: CivilDate;
@@ -104,6 +121,7 @@ export function buildDailyReport(input: {
     fields.push(
       `*Total:* ${plural(groups.length, "cliente", "clientes")}, sendo ${plural(count("pesada"), "caso pesado", "casos pesados")} e ${plural(count("leve"), "leve", "leves")}`,
       `*Em aberto:* ${groups.filter((group) => group.situation === "aberta").length}`,
+      premiumField(groups),
     );
     const sections = [
       ["Pesadas, em aberto", "pesada", "aberta"],
@@ -112,13 +130,15 @@ export function buildDailyReport(input: {
       ["Leves, resolvidas", "leve", "resolvida"],
     ] as const;
     for (const [title, severity, situation] of sections) {
-      const section = groups.filter((group) => group.severity === severity && group.situation === situation);
+      const section = groups
+        .filter((group) => group.severity === severity && group.situation === situation)
+        .sort((a, b) => Number(b.plan === "premium") - Number(a.plan === "premium"));
       if (section.length === 0) continue;
       fields.push(
         `*${title}:*`,
         ...section.map(
           (group, index) =>
-            `${index + 1}. ${group.name}: ${input.descriptions.get(group.key) ?? plainDescription(group)}`,
+            `${index + 1}. ${group.plan === "premium" ? "*[PREMIUM]* " : ""}${group.name}: ${input.descriptions.get(group.key) ?? plainDescription(group)}`,
         ),
       );
     }

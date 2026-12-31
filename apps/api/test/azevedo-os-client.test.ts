@@ -446,3 +446,22 @@ describe("client do Azevedo-OS — cadastro estendido para a IA", () => {
     expect(normalizeCompany({ id: "e2", legalName: "Empresa Z" }).details).toBeUndefined();
   });
 });
+
+describe("companyPlans", () => {
+  it("lê o plano de várias empresas em lotes, e quem não tem plano fica fora", async () => {
+    const urls: string[] = [];
+    const client = build((async (url: string) => {
+      urls.push(String(url));
+      return jsonResponse({ data: [{ id: "e1", plan: "premium", planLabel: "Premium" }, { id: "e2", plan: null, planLabel: null }] });
+    }) as unknown as typeof fetch);
+    const plans = await client.companyPlans(["e1", "e1", ...Array.from({ length: 100 }, (_, index) => `x${index}`)]);
+    expect(plans).toEqual(new Map([["e1", { code: "premium", label: "Premium" }]]));
+    expect(urls).toHaveLength(2);
+    expect(urls[0]).toContain("/company-plans?ids=e1%2Cx0");
+  });
+
+  it("resposta fora do contrato é erro, nunca 'ninguém é Premium'", async () => {
+    const client = build((async () => jsonResponse({ ok: true })) as unknown as typeof fetch);
+    await expect(client.companyPlans(["e1"])).rejects.toBeInstanceOf(AzevedoOsError);
+  });
+});

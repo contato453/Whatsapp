@@ -112,6 +112,7 @@ const userText = (request?: AiChatRequest) =>
 let db: MemoryPrisma;
 let sent: Array<{ instanceId: string; to: string; text: string }>;
 let sendFails: boolean;
+let plans: () => Map<string, { code: string | null; label: string }>;
 
 function deps() {
   return {
@@ -121,6 +122,7 @@ function deps() {
     storage: { read: async () => Buffer.from("audio") } as never,
     aiCipher: {} as never,
     audit: { record: () => undefined } as never,
+    azevedoOs: { enabled: true, companyPlans: async () => plans() },
     provider: {
       getConnectionStatus: async () => "connected",
       sendText: async (instanceId: string, to: string, text: string) => {
@@ -196,6 +198,7 @@ beforeEach(() => {
   transcriptions.length = 0;
   sent = [];
   sendFails = false;
+  plans = () => new Map();
   reply = () => NADA;
   check = () => verdict();
   digest = () => null;
@@ -667,6 +670,28 @@ describe("relatório diário", { timeout: 20_000 }, () => {
     expect(sent[0]?.text).not.toMatch(/Elenice|Outra|Demandas|azevedo/);
   });
 
+  it("destaca o cliente Premium, na frente, e diz de quem não conferiu o plano", async () => {
+    settings({ ...enviar, financeiroConversationId: null });
+    registrada("cs", { companyKey: "os:deck", companyName: "Deck ⇆ Contabilidade" });
+    registrada("cs", { companyKey: "os:ejc", companyName: "EJC ⇆ Contabilidade" });
+    registrada("cs", { companyKey: "9@lid", companyName: "Adm Server" });
+    plans = () => new Map([["deck", { code: "plus", label: "Plus" }], ["ejc", { code: "premium", label: "Premium" }]]);
+    await dia(new ComplaintWorker(deps()));
+    expect(sent[0]?.text).toContain("*Premium:* 1 (EJC). Plano não conferido: Adm Server\n\n*Pesadas, em aberto:*\n\n1. *[PREMIUM]* EJC: ");
+    expect(sent[0]?.text).toContain("2. Deck: ");
+  });
+
+  it("o portal fora do ar não segura o relatório", async () => {
+    settings({ ...enviar, financeiroConversationId: null });
+    registrada("cs", { companyKey: "os:ejc" });
+    plans = () => {
+      throw new Error("fora do ar");
+    };
+    await dia(new ComplaintWorker(deps()));
+    expect(sent[0]?.text).toContain("*Premium:* não consegui conferir os planos");
+    expect(sent[0]?.text).toContain("1. Padaria Aurora: ");
+  });
+
   it("não manda o Financeiro para um grupo que a gerente da CS lê no AZVCHAT", async () => {
     const row = settings(enviar);
     db.seed("user", { id: "gerente", organizationId: ORG, name: "Gerente", role: "manager", status: "active" });
@@ -720,10 +745,11 @@ describe("mensagens", () => {
       descriptions: new Map(),
       incomplete: false,
     });
-    expect(text.split("\n\n").slice(0, 4)).toEqual([
+    expect(text.split("\n\n").slice(0, 5)).toEqual([
       "*Reclamações da CS:* segunda, 28/12",
       "*Total:* 3 clientes, sendo 2 casos pesados e 1 leve",
       "*Em aberto:* 2",
+      "*Premium:* não consegui conferir os planos",
       "*Pesadas, em aberto:*",
     ]);
     expect(text).toContain("2. Deck:");

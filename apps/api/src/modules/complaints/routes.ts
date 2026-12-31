@@ -366,7 +366,7 @@ export async function complaintRoutes(app: FastifyInstance, deps: AppDeps): Prom
       .parse(request.body);
     const { start, end } = await period(organizationId, body.date, body.date, 1);
     const text = await composeDailyReport(
-      { prisma, logger: deps.logger.child({ module: "complaints" }), aiCipher: deps.aiCipher },
+      { prisma, logger: deps.logger.child({ module: "complaints" }), aiCipher: deps.aiCipher, azevedoOs: deps.azevedoOs },
       {
         organizationId,
         area: body.area,

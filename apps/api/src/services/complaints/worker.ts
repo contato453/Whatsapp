@@ -19,7 +19,7 @@ import {
   zonedTimeToUtc,
   type CivilDate,
 } from "../../modules/dashboard/metrics.js";
-import { composeDailyReport } from "./daily-report.js";
+import { composeDailyReport, type DailyReportDeps } from "./daily-report.js";
 import { ComplaintReviewer, type ComplaintReviewerDeps } from "./reviewer.js";
 
 /**
@@ -49,6 +49,7 @@ const MAX_ATTEMPTS = 3;
 export interface ComplaintWorkerDeps extends ComplaintReviewerDeps {
   provider: WhatsAppProvider;
   audit: AuditService;
+  azevedoOs: DailyReportDeps["azevedoOs"];
 }
 
 interface Target {
